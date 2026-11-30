@@ -18,6 +18,7 @@ import {
 import {
   evaluateStudent,
   formatShortDate,
+  sortClassesAlphabetically,
   sortStudentsAlphabetically,
 } from '../utils/calculations';
 import { exportResocontoToExcel } from '../utils/excelExport';
@@ -40,19 +41,24 @@ export const ResocontoView: React.FC<ResocontoViewProps> = ({
   );
   const [searchQuery, setSearchQuery] = useState('');
 
+  const sortedClasses = useMemo(
+    () => sortClassesAlphabetically(classes),
+    [classes]
+  );
+
   // All evaluations across selected class(es)
   const baseEvaluations = useMemo(() => {
     const targetClasses =
       selectedClassId === 'ALL'
-        ? classes
-        : classes.filter((c) => c.id === selectedClassId);
+        ? sortedClasses
+        : sortedClasses.filter((c) => c.id === selectedClassId);
 
     return targetClasses.flatMap((cls) =>
       sortStudentsAlphabetically(cls.students).map((stu) =>
         evaluateStudent(stu, cls)
       )
     );
-  }, [classes, selectedClassId]);
+  }, [sortedClasses, selectedClassId]);
 
   // Summary KPIs for the current class scope
   const summaryStats = useMemo(() => {
@@ -171,8 +177,8 @@ export const ResocontoView: React.FC<ResocontoViewProps> = ({
             onChange={(e) => setSelectedClassId(e.target.value)}
             className="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none"
           >
-            <option value="ALL">Tutte le classi ({classes.length})</option>
-            {classes.map((cls) => (
+            <option value="ALL">Tutte le classi ({sortedClasses.length})</option>
+            {sortedClasses.map((cls) => (
               <option key={cls.id} value={cls.id}>
                 Classe {cls.name} ({cls.students.length})
               </option>

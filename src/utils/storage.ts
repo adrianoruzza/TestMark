@@ -7,11 +7,13 @@ import {
   DEFAULT_MINIMUMS,
   SchoolClass,
 } from '../types';
+import { sortClassesAlphabetically } from './calculations';
 import {
   MainDatabaseSnapshot,
   readMainDatabaseSnapshotFromIndexedDB,
   readPreviousDatabaseSnapshotFromIndexedDB,
   requestPersistentStorage,
+  writeLatestLocalBackupSnapshot,
   writeMainDatabaseSnapshotToIndexedDB,
 } from './indexedDbStorage';
 
@@ -118,14 +120,16 @@ function sanitizeClass(raw: Partial<SchoolClass>): SchoolClass | null {
   };
 }
 
-function validateDatabase(raw: unknown): AppDatabase | null {
+export function validateDatabase(raw: unknown): AppDatabase | null {
   if (!raw || typeof raw !== 'object') return null;
   const candidate = raw as Partial<AppDatabase>;
   if (!Array.isArray(candidate.classes)) return null;
 
-  const classes = candidate.classes
-    .map((c) => sanitizeClass(c))
-    .filter((c): c is SchoolClass => c !== null);
+  const classes = sortClassesAlphabetically(
+    candidate.classes
+      .map((c) => sanitizeClass(c))
+      .filter((c): c is SchoolClass => c !== null)
+  );
 
   const activeClassId =
     candidate.activeClassId && classes.some((c) => c.id === candidate.activeClassId)
@@ -386,10 +390,11 @@ function pad2(n: number): string {
 
 export function exportDatabaseBackupJson(db: AppDatabase): void {
   const now = new Date();
+  const exportedAt = now.toISOString();
   const payload = JSON.stringify(
     {
       ...db,
-      exportedAt: now.toISOString(),
+      exportedAt,
       application: 'TestMark',
     },
     null,
@@ -405,6 +410,12 @@ export function exportDatabaseBackupJson(db: AppDatabase): void {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+
+  void writeLatestLocalBackupSnapshot({
+    fileName,
+    exportedAt,
+    db,
+  }).catch(() => {});
 }
 
 export async function parseBackupFile(file: File): Promise<AppDatabase> {

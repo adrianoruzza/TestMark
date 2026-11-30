@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -17,7 +18,11 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
-import { useWorkspaceZoom } from '../hooks/useWorkspaceZoom';
+import {
+  MAX_WORKSPACE_ZOOM,
+  MIN_WORKSPACE_ZOOM,
+  useWorkspaceZoom,
+} from '../hooks/useWorkspaceZoom';
 import {
   Activity,
   ActivityCategory,
@@ -36,6 +41,12 @@ import {
   sortActivitiesChronologically,
   sortStudentsAlphabetically,
 } from '../utils/calculations';
+import {
+  EMPTY_ACTIVITIES_COL_WIDTH,
+  TableViewportTier,
+  computeRegisterColumnLayout,
+  getViewportTier,
+} from '../utils/tableLayout';
 
 interface RegisterTableProps {
   schoolClass: SchoolClass;
@@ -73,6 +84,50 @@ function getNextStatus(current: CompletionStatus): CompletionStatus {
   return CYCLE_ORDER[(idx + 1) % CYCLE_ORDER.length];
 }
 
+interface OpenCellMenuState {
+  studentId: string;
+  activityId: string;
+  top: number;
+  left: number;
+}
+
+interface OpenHeaderMenuState {
+  activityId: string;
+  top: number;
+  left: number;
+}
+
+const HEADER_MENU_WIDTH = 196;
+const HEADER_MENU_HEIGHT = 172;
+const CELL_MENU_WIDTH = 164;
+const CELL_MENU_HEIGHT = 156;
+
+function computeFixedMenuCoords(
+  anchorRect: DOMRect,
+  menuWidth: number,
+  menuHeight: number,
+  align: 'right' | 'center'
+): { top: number; left: number } {
+  const margin = 8;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+
+  const rawLeft =
+    align === 'right'
+      ? anchorRect.right - menuWidth
+      : anchorRect.left + anchorRect.width / 2 - menuWidth / 2;
+
+  const left = Math.max(margin, Math.min(vw - menuWidth - margin, rawLeft));
+
+  const spaceBelow = vh - anchorRect.bottom - margin;
+  const top =
+    spaceBelow >= menuHeight || anchorRect.top < menuHeight + margin
+      ? Math.max(margin, Math.min(vh - menuHeight - margin, anchorRect.bottom + 4))
+      : Math.max(margin, anchorRect.top - menuHeight - 4);
+
+  return { top, left };
+}
+
 export const RegisterTable: React.FC<RegisterTableProps> = ({
   schoolClass,
   searchQuery,
@@ -88,11 +143,13 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
   onAddActivity,
   onAddStudent,
 }) => {
-  const [openCellMenu, setOpenCellMenu] = useState<{
-    studentId: string;
-    activityId: string;
-  } | null>(null);
-  const [openHeaderMenu, setOpenHeaderMenu] = useState<string | null>(null);
+  const [openCellMenu, setOpenCellMenu] = useState<OpenCellMenuState | null>(null);
+  const [openHeaderMenu, setOpenHeaderMenu] = useState<OpenHeaderMenuState | null>(
+    null
+  );
+  const [viewportTier, setViewportTier] = useState<TableViewportTier>(() =>
+    getViewportTier(typeof window !== 'undefined' ? window.innerWidth : 1280)
+  );
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
 
@@ -103,6 +160,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
     canZoomOut,
     zoomIn,
     zoomOut,
+    setZoomScale,
     resetZoom,
   } = useWorkspaceZoom(tableContainerRef, tableRef, {
     enabled: schoolClass.students.length > 0,
@@ -114,34 +172,92 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
   });
 
   useEffect(() => {
+    const handleResize = () => {
+      setViewportTier(getViewportTier(window.innerWidth));
+      setOpenCellMenu(null);
+      setOpenHeaderMenu(null);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => {
+    const container = tableContainerRef.current;
+    const closeMenus = () => {
+      setOpenCellMenu(null);
+      setOpenHeaderMenu(null);
+    };
     const handleClickOutside = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
-      if (!target.closest('[data-cell-popover]') && !target.closest('[data-cell-trigger]')) {
+      if (
+        !target.closest('[data-cell-popover]') &&
+        !target.closest('[data-cell-trigger]')
+      ) {
         setOpenCellMenu(null);
       }
-      if (!target.closest('[data-header-menu]') && !target.closest('[data-header-trigger]')) {
+      if (
+        !target.closest('[data-header-menu]') &&
+        !target.closest('[data-header-trigger]')
+      ) {
         setOpenHeaderMenu(null);
       }
     };
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setOpenCellMenu(null);
-        setOpenHeaderMenu(null);
+        closeMenus();
       }
     };
+
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleEscape);
+    container?.addEventListener('scroll', closeMenus, { passive: true });
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEscape);
+      container?.removeEventListener('scroll', closeMenus);
     };
-  }, []);
+  }, [schoolClass.students.length]);
 
   const sortedActivities = useMemo(() => {
     const chronological = sortActivitiesChronologically(schoolClass.activities);
     if (categoryFilter === 'ALL') return chronological;
     return chronological.filter((a) => a.category === categoryFilter);
   }, [schoolClass.activities, categoryFilter]);
+
+  const columnLayout = useMemo(
+    () =>
+      computeRegisterColumnLayout(
+        schoolClass.students,
+        sortedActivities.length,
+        viewportTier
+      ),
+    [schoolClass.students, sortedActivities.length, viewportTier]
+  );
+
+  const activeHeaderActivity = useMemo(() => {
+    if (!openHeaderMenu) return null;
+    return (
+      schoolClass.activities.find((a) => a.id === openHeaderMenu.activityId) ?? null
+    );
+  }, [openHeaderMenu, schoolClass.activities]);
+
+  const activeCellContext = useMemo(() => {
+    if (!openCellMenu) return null;
+    const student = schoolClass.students.find(
+      (s) => s.id === openCellMenu.studentId
+    );
+    const activity = schoolClass.activities.find(
+      (a) => a.id === openCellMenu.activityId
+    );
+    if (!student || !activity) return null;
+    return {
+      student,
+      activity,
+      status: getStudentStatus(student, activity.id),
+      top: openCellMenu.top,
+      left: openCellMenu.left,
+    };
+  }, [openCellMenu, schoolClass.students, schoolClass.activities]);
 
   const evaluatedStudents = useMemo(() => {
     const alphabetical = sortStudentsAlphabetically(schoolClass.students);
@@ -229,14 +345,29 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
       >
         <table
           ref={tableRef}
-          className="register-zoom-table w-max border-separate border-spacing-0 text-left text-sm"
+          style={{ width: `${columnLayout.totalTableWidth}px` }}
+          className="register-zoom-table table-fixed border-separate border-spacing-0 text-left text-sm"
         >
+          <colgroup>
+            <col style={{ width: `${columnLayout.studentColWidth}px` }} />
+            {sortedActivities.length === 0 ? (
+              <col style={{ width: `${EMPTY_ACTIVITIES_COL_WIDTH}px` }} />
+            ) : (
+              sortedActivities.map((activity) => (
+                <col
+                  key={activity.id}
+                  style={{ width: `${columnLayout.activityColWidth}px` }}
+                />
+              ))
+            )}
+            <col style={{ width: `${columnLayout.summaryColWidth}px` }} />
+          </colgroup>
           <thead>
             <tr>
-              {/* Sticky Top-Left: Student column */}
+              {/* Sticky Top-Left: Student column (stable width computed from longest name) */}
               <th
                 scope="col"
-                className="sticky left-0 top-0 z-30 w-[178px] min-w-[168px] max-w-[196px] border-b border-r border-slate-200 bg-slate-50 px-2.5 py-2 align-bottom shadow-[1px_0_0_0_#e2e8f0] sm:w-[218px] sm:min-w-[205px] sm:max-w-[240px] sm:px-3"
+                className="sticky left-0 top-0 z-30 border-b border-r border-slate-200 bg-slate-50 px-2.5 py-1.5 align-bottom shadow-[1px_0_0_0_#e2e8f0] sm:px-3"
               >
                 <div className="flex items-center justify-between gap-1">
                   <div className="min-w-0">
@@ -253,14 +384,14 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                 </div>
               </th>
 
-              {/* Chronological Activity Columns */}
+              {/* Chronological Activity Columns (fixed uniform width) */}
               {sortedActivities.length === 0 ? (
                 <th
                   scope="col"
-                  className="sticky top-0 z-20 min-w-[240px] border-b border-r border-slate-200 bg-slate-50 px-3 py-2 text-center align-middle"
+                  className="sticky top-0 z-20 border-b border-r border-slate-200 bg-slate-50 px-3 py-1.5 text-center align-middle"
                 >
-                  <div className="flex items-center justify-center gap-2.5 text-xs font-normal text-slate-500">
-                    <span>
+                  <div className="flex items-center justify-center gap-2 text-xs font-normal text-slate-500">
+                    <span className="truncate">
                       {categoryFilter === 'ALL'
                         ? 'Nessuna attività registrata.'
                         : `Nessuna attività in ${CATEGORY_META[categoryFilter].label}.`}
@@ -268,7 +399,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                     <button
                       type="button"
                       onClick={onAddActivity}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Attività
@@ -278,7 +409,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
               ) : (
                 sortedActivities.map((activity) => {
                   const catMeta = CATEGORY_META[activity.category];
-                  const isMenuOpen = openHeaderMenu === activity.id;
+                  const isMenuOpen = openHeaderMenu?.activityId === activity.id;
                   const svoltoCount = schoolClass.students.filter(
                     (s) => getStudentStatus(s, activity.id) === 'SVOLTO'
                   ).length;
@@ -287,7 +418,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                     <th
                       key={activity.id}
                       scope="col"
-                      className={`sticky top-0 z-20 w-[124px] min-w-[116px] max-w-[144px] border-b-2 border-r border-r-slate-200 px-2 py-1.5 align-top sm:w-[136px] ${catMeta.headerBg} ${catMeta.headerBorder}`}
+                      className={`sticky top-0 z-20 border-b-2 border-r border-r-slate-200 px-2 py-1.5 align-top ${catMeta.headerBg} ${catMeta.headerBorder}`}
                     >
                       <div className="relative flex flex-col gap-0.5">
                         <div className="flex items-center justify-between gap-1">
@@ -303,9 +434,27 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                             <button
                               type="button"
                               data-header-trigger
-                              onClick={() =>
-                                setOpenHeaderMenu(isMenuOpen ? null : activity.id)
-                              }
+                              aria-expanded={isMenuOpen}
+                              aria-haspopup="menu"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isMenuOpen) {
+                                  setOpenHeaderMenu(null);
+                                  return;
+                                }
+                                setOpenCellMenu(null);
+                                const coords = computeFixedMenuCoords(
+                                  e.currentTarget.getBoundingClientRect(),
+                                  HEADER_MENU_WIDTH,
+                                  HEADER_MENU_HEIGHT,
+                                  'right'
+                                );
+                                setOpenHeaderMenu({
+                                  activityId: activity.id,
+                                  top: coords.top,
+                                  left: coords.left,
+                                });
+                              }}
                               className="rounded p-0.5 text-slate-500 transition-colors hover:bg-white/80 hover:text-slate-900"
                               aria-label={`Azioni per ${activity.title}`}
                               title="Opzioni attività"
@@ -339,70 +488,16 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                             </span>
                           )}
                         </div>
-
-                        {/* Activity Column Action Menu */}
-                        {isMenuOpen && (
-                          <div
-                            data-header-menu
-                            className="absolute right-0 top-6 z-40 w-48 rounded-lg border border-slate-200 bg-white py-1 text-xs font-normal text-slate-700 shadow-lg"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenHeaderMenu(null);
-                                onEditActivity(activity);
-                              }}
-                              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
-                            >
-                              <Pencil className="h-3.5 w-3.5 text-slate-500" />
-                              Modifica o rinomina
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenHeaderMenu(null);
-                                onBulkSetActivityStatus(activity.id, 'SVOLTO', true);
-                              }}
-                              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-emerald-50 hover:text-emerald-900"
-                            >
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
-                              Pendenti come Svolti
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenHeaderMenu(null);
-                                onBulkSetActivityStatus(activity.id, 'PENDENTE', false);
-                              }}
-                              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
-                            >
-                              <Minus className="h-3.5 w-3.5 text-slate-500" />
-                              Azzera colonna
-                            </button>
-                            <div className="my-1 border-t border-slate-100" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenHeaderMenu(null);
-                                onRequestDeleteActivity(activity);
-                              }}
-                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-rose-700 hover:bg-rose-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Elimina attività
-                            </button>
-                          </div>
-                        )}
                       </div>
                     </th>
                   );
                 })
               )}
 
-              {/* Sticky Top-Right: Riepilogo column (compact & space-optimized) */}
+              {/* Sticky Top-Right: Riepilogo column (compact & fixed width) */}
               <th
                 scope="col"
-                className="sticky right-0 top-0 z-30 w-[134px] min-w-[132px] max-w-[142px] border-b border-l border-slate-200 bg-slate-50 px-1.5 py-1.5 align-bottom shadow-[-1px_0_0_0_#e2e8f0] sm:w-[158px] sm:min-w-[154px] sm:max-w-[164px] sm:px-2"
+                className="sticky right-0 top-0 z-30 border-b border-l border-slate-200 bg-slate-50 px-1.5 py-1.5 align-bottom shadow-[-1px_0_0_0_#e2e8f0] sm:px-2"
               >
                 <div className="flex flex-col gap-0.5">
                   <div className="flex items-center justify-between gap-1">
@@ -444,23 +539,23 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                 const rowAllMet = evaluation.allRequirementsMet;
                 return (
                   <tr key={student.id} className="group">
-                    {/* Sticky Left: Student Number & Name */}
+                    {/* Sticky Left: Student Number & Name (compact height) */}
                     <td
-                      className={`sticky left-0 z-10 border-b border-r border-slate-200 px-2.5 py-1 shadow-[1px_0_0_0_#e2e8f0] transition-colors sm:px-3 ${
+                      className={`sticky left-0 z-10 border-b border-r border-slate-200 px-2.5 py-0.5 shadow-[1px_0_0_0_#e2e8f0] transition-colors sm:px-3 ${
                         rowAllMet
                           ? 'bg-emerald-50/45 group-hover:bg-emerald-50/80'
                           : 'bg-white group-hover:bg-slate-50'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                          <span className="w-5 shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="w-5 shrink-0 font-mono text-[10.5px] text-slate-400 tabular-nums">
                             {originalIndex}.
                           </span>
                           <button
                             type="button"
                             onClick={() => onOpenStudentHistory(student)}
-                            className="min-h-[34px] truncate text-left text-[13px] font-medium text-slate-900 hover:text-blue-700 focus:outline-none focus-visible:underline"
+                            className="min-h-[28px] truncate text-left text-[12.5px] font-medium leading-tight text-slate-900 hover:text-blue-700 focus:outline-none focus-visible:underline"
                             title={`Apri scheda e storico di ${student.lastName} ${student.firstName}`}
                           >
                             <span>{student.lastName}</span>{' '}
@@ -475,7 +570,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                               title={`${student.archivedHistory.length} attività nello storico`}
                               className="shrink-0 text-slate-400 hover:text-blue-700"
                             >
-                              <History className="h-3.5 w-3.5" />
+                              <History className="h-3 w-3" />
                             </button>
                           )}
                         </div>
@@ -485,7 +580,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                             type="button"
                             onClick={() => onOpenMoveCopyStudent(student.id)}
                             title="Sposta o copia in un'altra classe"
-                            className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
                           >
                             <ArrowRightLeft className="h-3.5 w-3.5" />
                           </button>
@@ -493,7 +588,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                             type="button"
                             onClick={() => onOpenStudentHistory(student)}
                             title="Modifica o visualizza storico"
-                            className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -501,9 +596,9 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                       </div>
                     </td>
 
-                    {/* Activity Status Cells */}
+                    {/* Activity Status Cells (compact height) */}
                     {sortedActivities.length === 0 ? (
-                      <td className="border-b border-r border-slate-200 bg-slate-50/30 px-3 py-1.5 text-center text-xs text-slate-400">
+                      <td className="border-b border-r border-slate-200 bg-slate-50/30 px-3 py-0.5 text-center text-xs text-slate-400">
                         —
                       </td>
                     ) : (
@@ -517,7 +612,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                         return (
                           <td
                             key={activity.id}
-                            className="relative border-b border-r border-slate-200 p-1 align-middle"
+                            className="relative border-b border-r border-slate-200 px-1 py-0.5 align-middle"
                           >
                             <div className="group/cell relative flex items-center">
                               <button
@@ -531,25 +626,34 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                                 }
                                 onContextMenu={(e) => {
                                   e.preventDefault();
+                                  setOpenHeaderMenu(null);
+                                  const coords = computeFixedMenuCoords(
+                                    e.currentTarget.getBoundingClientRect(),
+                                    CELL_MENU_WIDTH,
+                                    CELL_MENU_HEIGHT,
+                                    'center'
+                                  );
                                   setOpenCellMenu({
                                     studentId: student.id,
                                     activityId: activity.id,
+                                    top: coords.top,
+                                    left: coords.left,
                                   });
                                 }}
                                 onKeyDown={(e) =>
                                   handleCellKeyDown(e, student.id, activity.id, status)
                                 }
                                 title={`${student.lastName} ${student.firstName} · ${activity.title}: ${statusMeta.label}`}
-                                className={`flex h-9 w-full items-center justify-center gap-1 rounded-md border pl-1.5 pr-5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${statusMeta.cellBg} ${statusMeta.cellHover} ${statusMeta.cellText} ${statusMeta.cellBorder}`}
+                                className={`flex h-7 w-full items-center justify-center gap-1 rounded-md border pl-1.5 pr-5 text-[11.5px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${statusMeta.cellBg} ${statusMeta.cellHover} ${statusMeta.cellText} ${statusMeta.cellBorder}`}
                               >
                                 {status === 'SVOLTO' && (
-                                  <Check className="h-3.5 w-3.5 shrink-0" />
+                                  <Check className="h-3 w-3 shrink-0" />
                                 )}
                                 {status === 'ASSENTE' && (
-                                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                                  <Clock className="h-3 w-3 shrink-0" />
                                 )}
                                 {status === 'NON_SVOLTO' && (
-                                  <XCircle className="h-3.5 w-3.5 shrink-0" />
+                                  <XCircle className="h-3 w-3 shrink-0" />
                                 )}
                                 <span className="truncate">{statusMeta.shortLabel}</span>
                               </button>
@@ -560,59 +664,33 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                                 data-cell-trigger
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setOpenCellMenu(
-                                    isPopoverOpen
-                                      ? null
-                                      : { studentId: student.id, activityId: activity.id }
+                                  if (isPopoverOpen) {
+                                    setOpenCellMenu(null);
+                                    return;
+                                  }
+                                  setOpenHeaderMenu(null);
+                                  const cellEl =
+                                    e.currentTarget.parentElement ?? e.currentTarget;
+                                  const coords = computeFixedMenuCoords(
+                                    cellEl.getBoundingClientRect(),
+                                    CELL_MENU_WIDTH,
+                                    CELL_MENU_HEIGHT,
+                                    'center'
                                   );
+                                  setOpenCellMenu({
+                                    studentId: student.id,
+                                    activityId: activity.id,
+                                    top: coords.top,
+                                    left: coords.left,
+                                  });
                                 }}
                                 aria-label="Scegli stato direttamente"
                                 title="Scelta diretta stato"
-                                className="absolute right-0.5 top-1/2 flex h-7 w-5 -translate-y-1/2 items-center justify-center rounded text-slate-500/75 transition-opacity hover:bg-black/5 hover:text-slate-900 sm:opacity-45 sm:group-hover/cell:opacity-100 focus:opacity-100"
+                                className="absolute right-0.5 top-1/2 flex h-6 w-5 -translate-y-1/2 items-center justify-center rounded text-slate-500/75 transition-opacity hover:bg-black/5 hover:text-slate-900 sm:opacity-45 sm:group-hover/cell:opacity-100 focus:opacity-100"
                               >
                                 <ChevronDown className="h-3 w-3" />
                               </button>
                             </div>
-
-                            {/* Direct Status Picker Popover */}
-                            {isPopoverOpen && (
-                              <div
-                                data-cell-popover
-                                className="absolute left-1/2 top-11 z-40 w-40 -translate-x-1/2 rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
-                              >
-                                {(
-                                  ['SVOLTO', 'ASSENTE', 'NON_SVOLTO', 'PENDENTE'] as CompletionStatus[]
-                                ).map((opt) => {
-                                  const m = STATUS_META[opt];
-                                  const active = status === opt;
-                                  return (
-                                    <button
-                                      key={opt}
-                                      type="button"
-                                      onClick={() => {
-                                        onUpdateStatus(student.id, activity.id, opt);
-                                        setOpenCellMenu(null);
-                                      }}
-                                      className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
-                                        active
-                                          ? 'bg-slate-100 text-slate-900'
-                                          : 'text-slate-700 hover:bg-slate-50'
-                                      }`}
-                                    >
-                                      <span className="flex items-center gap-2">
-                                        <span
-                                          className={`h-2.5 w-2.5 rounded-sm border ${m.cellBg} ${m.cellBorder}`}
-                                        />
-                                        {m.label}
-                                      </span>
-                                      {active && (
-                                        <Check className="h-3 w-3 text-blue-700" />
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
                           </td>
                         );
                       })
@@ -620,7 +698,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
 
                     {/* Sticky Right: Riepilogo column (compact & space-optimized) */}
                     <td
-                      className={`sticky right-0 z-10 border-b border-l border-slate-200 px-1.5 py-1 shadow-[-1px_0_0_0_#e2e8f0] transition-colors sm:px-2 ${
+                      className={`sticky right-0 z-10 border-b border-l border-slate-200 px-1.5 py-0.5 shadow-[-1px_0_0_0_#e2e8f0] transition-colors sm:px-2 ${
                         rowAllMet
                           ? 'bg-emerald-50/75 group-hover:bg-emerald-100/60'
                           : 'bg-white group-hover:bg-slate-50'
@@ -709,9 +787,9 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
             Clic/tocco: cicla · ▾ scelta diretta · Pinch / Ctrl+rotella: zoom
           </span>
 
-          {/* Compact Zoom Controls with dedicated exact 100% reset */}
+          {/* Compact Continuous Zoom Controls with slider + exact 100% reset */}
           <div
-            className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 shadow-2xs"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white p-0.5 shadow-2xs"
             role="group"
             aria-label="Controllo zoom area di lavoro"
           >
@@ -725,6 +803,31 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
+
+            <input
+              type="range"
+              min={Math.round(MIN_WORKSPACE_ZOOM * 100)}
+              max={Math.round(MAX_WORKSPACE_ZOOM * 100)}
+              step={1}
+              value={zoomPercent}
+              onChange={(e) => setZoomScale(Number(e.target.value) / 100)}
+              aria-label="Livello zoom continuo"
+              title={`Zoom continuo: ${zoomPercent}%`}
+              className="hidden h-1.5 w-20 cursor-pointer accent-blue-700 sm:block"
+            />
+
+            <button
+              type="button"
+              onClick={zoomIn}
+              disabled={!canZoomIn}
+              title="Aumenta zoom (Ctrl++)"
+              aria-label="Aumenta zoom"
+              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent sm:h-6 sm:w-6"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+
+            <div className="h-4 w-px bg-slate-200" aria-hidden="true" />
 
             <button
               type="button"
@@ -740,7 +843,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                   ? `Zoom corrente ${zoomPercent}%`
                   : `Zoom corrente ${zoomPercent}%, clicca per ripristinare al 100%`
               }
-              className={`inline-flex h-7 min-w-[54px] items-center justify-center gap-1 rounded px-1.5 font-mono text-[11px] font-semibold tabular-nums transition-colors whitespace-nowrap sm:h-6 ${
+              className={`inline-flex h-7 min-w-[52px] items-center justify-center gap-1 rounded px-1.5 font-mono text-[11px] font-semibold tabular-nums transition-colors whitespace-nowrap sm:h-6 ${
                 isDefaultZoom
                   ? 'cursor-default text-slate-600'
                   : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
@@ -749,20 +852,131 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
               {!isDefaultZoom && <RotateCcw className="h-3 w-3 shrink-0" />}
               <span>{zoomPercent}%</span>
             </button>
-
-            <button
-              type="button"
-              onClick={zoomIn}
-              disabled={!canZoomIn}
-              title="Aumenta zoom (Ctrl++)"
-              aria-label="Aumenta zoom"
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent sm:h-6 sm:w-6"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
           </div>
         </div>
       </div>
+
+      {/* Portal: Activity Column Context Menu (always above sticky columns and table edges) */}
+      {openHeaderMenu &&
+        activeHeaderActivity &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-header-menu
+            role="menu"
+            aria-label={`Azioni per ${activeHeaderActivity.title}`}
+            style={{
+              top: `${openHeaderMenu.top}px`,
+              left: `${openHeaderMenu.left}px`,
+              width: `${HEADER_MENU_WIDTH}px`,
+            }}
+            className="fixed z-[9999] rounded-lg border border-slate-200 bg-white py-1 text-xs font-normal text-slate-700 shadow-xl"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenHeaderMenu(null);
+                onEditActivity(activeHeaderActivity);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
+            >
+              <Pencil className="h-3.5 w-3.5 text-slate-500" />
+              Modifica o rinomina
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenHeaderMenu(null);
+                onBulkSetActivityStatus(activeHeaderActivity.id, 'SVOLTO', true);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-emerald-50 hover:text-emerald-900"
+            >
+              <Check className="h-3.5 w-3.5 text-emerald-600" />
+              Pendenti come Svolti
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenHeaderMenu(null);
+                onBulkSetActivityStatus(activeHeaderActivity.id, 'PENDENTE', false);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
+            >
+              <Minus className="h-3.5 w-3.5 text-slate-500" />
+              Azzera colonna
+            </button>
+            <div className="my-1 border-t border-slate-100" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenHeaderMenu(null);
+                onRequestDeleteActivity(activeHeaderActivity);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-rose-700 hover:bg-rose-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Elimina attività
+            </button>
+          </div>,
+          document.body
+        )}
+
+      {/* Portal: Cell Direct Status Picker (always above sticky columns and table edges) */}
+      {activeCellContext &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-cell-popover
+            role="menu"
+            aria-label={`Stato per ${activeCellContext.student.lastName} ${activeCellContext.student.firstName}`}
+            style={{
+              top: `${activeCellContext.top}px`,
+              left: `${activeCellContext.left}px`,
+              width: `${CELL_MENU_WIDTH}px`,
+            }}
+            className="fixed z-[9999] rounded-lg border border-slate-200 bg-white p-1 shadow-xl"
+          >
+            {(
+              ['SVOLTO', 'ASSENTE', 'NON_SVOLTO', 'PENDENTE'] as CompletionStatus[]
+            ).map((opt) => {
+              const m = STATUS_META[opt];
+              const active = activeCellContext.status === opt;
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onUpdateStatus(
+                      activeCellContext.student.id,
+                      activeCellContext.activity.id,
+                      opt
+                    );
+                    setOpenCellMenu(null);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-slate-100 text-slate-900'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`h-2.5 w-2.5 rounded-sm border ${m.cellBg} ${m.cellBorder}`}
+                    />
+                    {m.label}
+                  </span>
+                  {active && <Check className="h-3 w-3 text-blue-700" />}
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

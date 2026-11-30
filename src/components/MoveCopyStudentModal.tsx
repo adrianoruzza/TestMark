@@ -4,6 +4,7 @@ import { SchoolClass } from '../types';
 import {
   buildArchivedEntriesFromClass,
   normalizeNameKey,
+  sortClassesAlphabetically,
   sortStudentsAlphabetically,
 } from '../utils/calculations';
 
@@ -33,7 +34,10 @@ export const MoveCopyStudentModal: React.FC<MoveCopyStudentModalProps> = ({
   const [operation, setOperation] = useState<'move' | 'copy'>('move');
 
   const destinationClasses = useMemo(
-    () => allClasses.filter((c) => c.id !== sourceClass?.id),
+    () =>
+      sortClassesAlphabetically(
+        allClasses.filter((c) => c.id !== sourceClass?.id)
+      ),
     [allClasses, sourceClass]
   );
 

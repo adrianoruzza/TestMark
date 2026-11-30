@@ -5,8 +5,9 @@ import {
   Check,
   CheckCircle2,
   FileSpreadsheet,
+  Filter,
   FolderOpen,
-  FolderPlus,
+  FolderSync,
   Loader2,
   Plus,
   Redo2,
@@ -46,8 +47,9 @@ import {
 import {
   buildArchivedEntriesFromClass,
   evaluateStudent,
+  sortClassesAlphabetically,
 } from './utils/calculations';
-import { saveBackupToDisk } from './utils/diskBackup';
+import { loadLatestLocalBackup, saveBackupToDisk } from './utils/diskBackup';
 import { exportClassToExcel } from './utils/excelExport';
 import {
   PersistedUiState,
@@ -104,6 +106,9 @@ export default function App() {
 
   const [toast, setToast] = useState<ToastNotification | null>(null);
   const [isBackingUp, setIsBackingUp] = useState(false);
+  const [isLoadingBackup, setIsLoadingBackup] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const filterMenuRef = useRef<HTMLDivElement>(null);
 
   const showToast = useCallback(
     (
@@ -205,6 +210,27 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        filterMenuRef.current &&
+        !filterMenuRef.current.contains(e.target as Node)
+      ) {
+        setFilterMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFilterMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [filterMenuOpen]);
+
   const handleQuickDiskBackup = useCallback(
     async (forcePickDirectory = false) => {
       if (isBackingUp || dbStatus !== 'ready') return;
@@ -252,6 +278,88 @@ export default function App() {
     },
     [db, dbStatus, isBackingUp, showToast]
   );
+
+  const handleQuickLoadLatestBackup = useCallback(async () => {
+    if (isLoadingBackup || isBackingUp || dbStatus !== 'ready') return;
+    setIsLoadingBackup(true);
+    try {
+      const result = await loadLatestLocalBackup();
+
+      if (result.status === 'not_found') {
+        showToast(result.message, { variant: 'info' });
+        return;
+      }
+
+      if (result.status === 'invalid' || result.status === 'error') {
+        showToast(result.message, { variant: 'error' });
+        return;
+      }
+
+      const backupClasses = sortClassesAlphabetically(result.db.classes);
+      const totalStudents = backupClasses.reduce(
+        (sum, c) => sum + c.students.length,
+        0
+      );
+      const formattedBackupDate = (() => {
+        try {
+          return new Date(result.exportedAt).toLocaleString('it-IT', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+        } catch {
+          return result.exportedAt;
+        }
+      })();
+
+      const applyBackup = () => {
+        commitChange(`Caricamento ultimo backup (${result.fileName})`, () => ({
+          ...result.db,
+          classes: backupClasses,
+          activeClassId:
+            result.db.activeClassId &&
+            backupClasses.some((c) => c.id === result.db.activeClassId)
+              ? result.db.activeClassId
+              : backupClasses[0]?.id ?? null,
+          updatedAt: new Date().toISOString(),
+        }));
+        setSearchQuery('');
+        setCategoryFilter('ALL');
+        setRequirementFilter('ALL');
+        setFilterMenuOpen(false);
+        setConfirmState(null);
+        showToast(
+          result.folderName
+            ? `Ultimo backup caricato da ${result.folderName} (${result.fileName}).`
+            : `Ultimo backup caricato (${result.fileName}).`,
+          { variant: 'success' }
+        );
+      };
+
+      const hasCurrentData =
+        db.classes.length > 0 &&
+        db.classes.some((c) => c.students.length > 0 || c.activities.length > 0);
+
+      if (hasCurrentData) {
+        const locationLabel = result.folderName
+          ? ` nella cartella "${result.folderName}"`
+          : '';
+        setConfirmState({
+          title: 'Caricare l’ultimo backup disponibile?',
+          description: `I dati attualmente visualizzati verranno sostituiti con il backup "${result.fileName}"${locationLabel} del ${formattedBackupDate} (${backupClasses.length} classi, ${totalStudents} studenti). Potrai comunque annullare con UNDO.`,
+          confirmLabel: 'Carica backup',
+          variant: 'danger',
+          onConfirm: applyBackup,
+        });
+      } else {
+        applyBackup();
+      }
+    } finally {
+      setIsLoadingBackup(false);
+    }
+  }, [commitChange, db.classes, dbStatus, isBackingUp, isLoadingBackup, showToast]);
 
   const anyModalOpen =
     activityModalOpen ||
@@ -308,10 +416,18 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [anyModalOpen, handleUndo, handleRedo]);
 
+  const sortedClasses = useMemo(
+    () => sortClassesAlphabetically(db.classes),
+    [db.classes]
+  );
+
   const activeClass = useMemo<SchoolClass | null>(() => {
-    if (db.classes.length === 0) return null;
-    return db.classes.find((c) => c.id === db.activeClassId) ?? db.classes[0];
-  }, [db.classes, db.activeClassId]);
+    if (sortedClasses.length === 0) return null;
+    return sortedClasses.find((c) => c.id === db.activeClassId) ?? sortedClasses[0];
+  }, [sortedClasses, db.activeClassId]);
+
+  const activeFilterCount =
+    (categoryFilter !== 'ALL' ? 1 : 0) + (requirementFilter !== 'ALL' ? 1 : 0);
 
   const historyStudent = useMemo<Student | null>(() => {
     if (!activeClass || !historyStudentId) return null;
@@ -362,6 +478,43 @@ export default function App() {
     setView('registro');
   };
 
+  // Helper to update a class name while keeping archivedHistory references consistent
+  const applyClassRenameAndSort = useCallback(
+    (
+      classes: SchoolClass[],
+      targetClassId: string,
+      oldName: string,
+      updater: (cls: SchoolClass) => SchoolClass
+    ): SchoolClass[] => {
+      const updated = classes.map((c) => (c.id === targetClassId ? updater(c) : c));
+      const renamedClass = updated.find((c) => c.id === targetClassId);
+      const newName = renamedClass?.name ?? oldName;
+      const oldLower = oldName.trim().toLowerCase();
+      const nameChanged = oldLower !== newName.trim().toLowerCase();
+
+      const withUpdatedReferences = nameChanged
+        ? updated.map((cls) => ({
+            ...cls,
+            students: cls.students.map((stu) => {
+              if (!stu.archivedHistory?.length) return stu;
+              let touched = false;
+              const nextHistory = stu.archivedHistory.map((entry) => {
+                if (entry.sourceClassName.trim().toLowerCase() === oldLower) {
+                  touched = true;
+                  return { ...entry, sourceClassName: newName };
+                }
+                return entry;
+              });
+              return touched ? { ...stu, archivedHistory: nextHistory } : stu;
+            }),
+          }))
+        : updated;
+
+      return sortClassesAlphabetically(withUpdatedReferences);
+    },
+    []
+  );
+
   // Class CRUD (recorded in UNDO/REDO history)
   const handleSaveClassSettings = (payload: {
     name: string;
@@ -383,26 +536,65 @@ export default function App() {
       commitChange(`Classe ${newClass.name} creata`, (prev) => ({
         ...prev,
         activeClassId: newClass.id,
-        classes: [...prev.classes, newClass],
+        classes: sortClassesAlphabetically([...prev.classes, newClass]),
       }));
       setView('registro');
       showToast(`Classe ${newClass.name} creata.`);
     } else if (editingClassTarget) {
-      commitClassUpdate(
-        editingClassTarget.id,
-        `Impostazioni classe ${payload.name}`,
-        (cls) => ({
-          ...cls,
-          name: payload.name,
-          schoolYear: payload.schoolYear,
-          minimums: payload.minimums,
-          includeArchivedInCount: payload.includeArchivedInCount,
-        })
+      const oldName = editingClassTarget.name;
+      commitChange(`Impostazioni classe ${payload.name}`, (prev) => ({
+        ...prev,
+        classes: applyClassRenameAndSort(
+          prev.classes,
+          editingClassTarget.id,
+          oldName,
+          (cls) => ({
+            ...cls,
+            name: payload.name,
+            schoolYear: payload.schoolYear,
+            minimums: payload.minimums,
+            includeArchivedInCount: payload.includeArchivedInCount,
+          })
+        ),
+      }));
+      showToast(
+        oldName !== payload.name
+          ? `Classe rinominata da ${oldName} a ${payload.name}.`
+          : `Impostazioni classe ${payload.name} aggiornate.`
       );
-      showToast(`Impostazioni classe ${payload.name} aggiornate.`);
     }
     setClassModalOpen(false);
     setEditingClassTarget(null);
+  };
+
+  const handleRenameClass = (cls: SchoolClass, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed || trimmed === cls.name) return;
+    const isDuplicate = db.classes.some(
+      (other) =>
+        other.id !== cls.id &&
+        other.name.trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    if (isDuplicate) {
+      showToast(`Esiste già una classe chiamata "${trimmed}".`, {
+        variant: 'error',
+      });
+      return;
+    }
+
+    commitChange(`Rinomina classe ${cls.name} → ${trimmed}`, (prev) => ({
+      ...prev,
+      classes: applyClassRenameAndSort(
+        prev.classes,
+        cls.id,
+        cls.name,
+        (target) => ({
+          ...target,
+          name: trimmed,
+        })
+      ),
+    }));
+    showToast(`Classe rinominata da ${cls.name} a ${trimmed}.`);
   };
 
   const handleRequestDeleteClass = (cls: SchoolClass) => {
@@ -740,8 +932,15 @@ export default function App() {
         confirmLabel: 'Sostituisci archivio',
         variant: 'danger',
         onConfirm: () => {
+          const sortedBackupClasses = sortClassesAlphabetically(backup.classes);
           commitChange('Ripristino backup completo', () => ({
             ...backup,
+            classes: sortedBackupClasses,
+            activeClassId:
+              backup.activeClassId &&
+              sortedBackupClasses.some((c) => c.id === backup.activeClassId)
+                ? backup.activeClassId
+                : sortedBackupClasses[0]?.id ?? null,
             updatedAt: new Date().toISOString(),
           }));
           setConfirmState(null);
@@ -765,10 +964,14 @@ export default function App() {
             name: nextName,
           };
         });
+        const merged = sortClassesAlphabetically([
+          ...prev.classes,
+          ...importedClasses,
+        ]);
         return {
           ...prev,
-          classes: [...prev.classes, ...importedClasses],
-          activeClassId: prev.activeClassId ?? importedClasses[0]?.id ?? null,
+          classes: merged,
+          activeClassId: prev.activeClassId ?? merged[0]?.id ?? null,
         };
       });
       showToast('Classi del backup aggiunte all’archivio.');
@@ -1005,12 +1208,27 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleQuickDiskBackup(false)}
-                disabled={isBackingUp}
+                disabled={isBackingUp || isLoadingBackup}
                 title="Salva backup"
                 aria-label="Salva backup"
                 className="inline-flex h-8 min-w-[34px] items-center justify-center gap-1 rounded px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent whitespace-nowrap"
               >
                 <Save className="h-4 w-4" />
+              </button>
+              <div className="h-4 w-px bg-slate-200" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => void handleQuickLoadLatestBackup()}
+                disabled={isLoadingBackup || isBackingUp}
+                title="Carica ultimo backup"
+                aria-label="Carica ultimo backup"
+                className="inline-flex h-8 min-w-[34px] items-center justify-center gap-1 rounded px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent whitespace-nowrap"
+              >
+                {isLoadingBackup ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <FolderSync className="h-4 w-4" />
+                )}
               </button>
             </div>
 
@@ -1027,17 +1245,6 @@ export default function App() {
                 <span>Attività</span>
               </button>
             )}
-
-            {(view === 'archivio' || (view === 'registro' && !activeClass)) && (
-              <button
-                type="button"
-                onClick={openCreateClassModal}
-                className="inline-flex h-8 items-center gap-1 rounded-md bg-blue-700 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 sm:px-3"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-                <span>Classe</span>
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -1051,50 +1258,38 @@ export default function App() {
                 Nessuna classe presente
               </h1>
               <p className="mt-1 max-w-md text-xs text-slate-600 sm:text-sm">
-                Crea la prima classe per iniziare a registrare compiti grafici, interrogazioni orali e consegne pratiche.
+                Crea o gestisci le classi nella sezione Classi e Backup per iniziare a registrare compiti grafici, interrogazioni orali e consegne pratiche.
               </p>
               <button
                 type="button"
-                onClick={openCreateClassModal}
+                onClick={() => setView('archivio')}
                 className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
               >
-                <FolderPlus className="h-4 w-4" />
-                Crea prima classe
+                <FolderOpen className="h-4 w-4" />
+                Vai a Classi e Backup
               </button>
             </div>
           ) : (
             <>
-              {/* Single Unified Compact Command Bar (Class + Filters + Secondary Actions) */}
+              {/* Single Unified Compact Command Bar (Class + Search + Filter Popover + Secondary Actions) */}
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 sm:gap-2">
-                {/* Left: Class Selector + Compact Filters */}
+                {/* Left: Class Selector + Search + Compact Funnel Filter Menu */}
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <div className="flex items-center gap-1">
-                    <select
-                      id="class-selector"
-                      aria-label="Seleziona classe"
-                      value={activeClass.id}
-                      onChange={(e) => handleSelectClass(e.target.value)}
-                      className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none sm:text-sm"
-                    >
-                      {db.classes.map((cls) => (
-                        <option key={cls.id} value={cls.id}>
-                          {cls.name} ({cls.schoolYear})
-                        </option>
-                      ))}
-                    </select>
+                  <select
+                    id="class-selector"
+                    aria-label="Seleziona classe"
+                    value={activeClass.id}
+                    onChange={(e) => handleSelectClass(e.target.value)}
+                    className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none sm:text-sm"
+                  >
+                    {sortedClasses.map((cls) => (
+                      <option key={cls.id} value={cls.id}>
+                        {cls.name} ({cls.schoolYear})
+                      </option>
+                    ))}
+                  </select>
 
-                    <button
-                      type="button"
-                      onClick={openCreateClassModal}
-                      title="Crea nuova classe"
-                      aria-label="Crea nuova classe"
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100"
-                    >
-                      <FolderPlus className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  <div className="relative w-32 sm:w-40">
+                  <div className="relative w-32 sm:w-44">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
@@ -1106,45 +1301,157 @@ export default function App() {
                     />
                   </div>
 
-                  <select
-                    aria-label="Filtra per categoria"
-                    value={categoryFilter}
-                    onChange={(e) =>
-                      setCategoryFilter(e.target.value as ActivityCategory | 'ALL')
-                    }
-                    className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
-                  >
-                    <option value="ALL">
-                      Tutte ({activeClass.activities.length})
-                    </option>
-                    {CATEGORY_ORDER.map((cat) => {
-                      const count = activeClass.activities.filter(
-                        (a) => a.category === cat
-                      ).length;
-                      return (
-                        <option key={cat} value={cat}>
-                          {CATEGORY_META[cat].shortLabel} ({count})
-                        </option>
-                      );
-                    })}
-                  </select>
+                  {/* Single Compact Funnel Filter Menu */}
+                  <div ref={filterMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setFilterMenuOpen((prev) => !prev)}
+                      aria-expanded={filterMenuOpen}
+                      aria-haspopup="menu"
+                      title="Filtra per categoria prove e stato requisiti"
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        activeFilterCount > 0 || filterMenuOpen
+                          ? 'border-blue-600 bg-blue-50/70 text-blue-800 hover:bg-blue-50'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Filter className="h-3.5 w-3.5 shrink-0" />
+                      <span>Filtro</span>
+                      {activeFilterCount > 0 && (
+                        <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-sm bg-blue-700 px-1 font-mono text-[10px] font-semibold text-white tabular-nums">
+                          {activeFilterCount}
+                        </span>
+                      )}
+                    </button>
 
-                  <select
-                    aria-label="Filtra per stato requisiti"
-                    value={requirementFilter}
-                    onChange={(e) =>
-                      setRequirementFilter(
-                        e.target.value as 'ALL' | 'OK' | 'CARENZA'
-                      )
-                    }
-                    className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
-                  >
-                    <option value="ALL">Tutti ({activeClassStats.total})</option>
-                    <option value="CARENZA">
-                      Carenze ({activeClassStats.carenze})
-                    </option>
-                    <option value="OK">In regola ({activeClassStats.ok})</option>
-                  </select>
+                    {filterMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Menu filtri registro"
+                        className="absolute left-0 top-10 z-50 w-60 rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between border-b border-slate-100 pb-1.5 px-1">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                            Filtri registro
+                          </span>
+                          {activeFilterCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCategoryFilter('ALL');
+                                setRequirementFilter('ALL');
+                              }}
+                              className="text-[11px] font-semibold text-blue-700 hover:underline"
+                            >
+                              Azzera
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {/* Group 1: Activity Category */}
+                          <div>
+                            <div className="px-1.5 pb-1 text-[10.5px] font-semibold text-slate-500">
+                              Categoria prove
+                            </div>
+                            <div className="space-y-0.5">
+                              <button
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={categoryFilter === 'ALL'}
+                                onClick={() => setCategoryFilter('ALL')}
+                                className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                                  categoryFilter === 'ALL'
+                                    ? 'bg-blue-50 font-semibold text-blue-800'
+                                    : 'text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <span>
+                                  Tutte ({activeClass.activities.length})
+                                </span>
+                                {categoryFilter === 'ALL' && (
+                                  <Check className="h-3.5 w-3.5 text-blue-700" />
+                                )}
+                              </button>
+                              {CATEGORY_ORDER.map((cat) => {
+                                const count = activeClass.activities.filter(
+                                  (a) => a.category === cat
+                                ).length;
+                                const selected = categoryFilter === cat;
+                                return (
+                                  <button
+                                    key={cat}
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={selected}
+                                    onClick={() => setCategoryFilter(cat)}
+                                    className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                                      selected
+                                        ? 'bg-blue-50 font-semibold text-blue-800'
+                                        : 'text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <span>
+                                      {CATEGORY_META[cat].shortLabel} ({count})
+                                    </span>
+                                    {selected && (
+                                      <Check className="h-3.5 w-3.5 text-blue-700" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Group 2: Requirement Status */}
+                          <div className="border-t border-slate-100 pt-2">
+                            <div className="px-1.5 pb-1 text-[10.5px] font-semibold text-slate-500">
+                              Stato requisiti
+                            </div>
+                            <div className="space-y-0.5">
+                              {(
+                                [
+                                  {
+                                    value: 'ALL',
+                                    label: `Tutti (${activeClassStats.total})`,
+                                  },
+                                  {
+                                    value: 'CARENZA',
+                                    label: `Carenze (${activeClassStats.carenze})`,
+                                  },
+                                  {
+                                    value: 'OK',
+                                    label: `In regola (${activeClassStats.ok})`,
+                                  },
+                                ] as const
+                              ).map((opt) => {
+                                const selected = requirementFilter === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={selected}
+                                    onClick={() => setRequirementFilter(opt.value)}
+                                    className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                                      selected
+                                        ? 'bg-blue-50 font-semibold text-blue-800'
+                                        : 'text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <span>{opt.label}</span>
+                                    {selected && (
+                                      <Check className="h-3.5 w-3.5 text-blue-700" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Right: Essential Icon-First Class Actions */}
@@ -1257,6 +1564,8 @@ export default function App() {
       {view === 'archivio' && (
         <ArchiveSettingsView
           db={db}
+          onCreateClass={openCreateClassModal}
+          onRenameClass={handleRenameClass}
           onEditClass={openEditClassModal}
           onRequestDeleteClass={handleRequestDeleteClass}
           onOpenClass={handleOpenClassFromView}

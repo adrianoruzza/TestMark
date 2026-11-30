@@ -7,6 +7,7 @@ const STORE_BACKUP_HANDLES = 'backup_handles';
 
 const KEY_MAIN_DATABASE = 'main_database';
 const KEY_PREVIOUS_DATABASE = 'main_database_previous';
+const KEY_LATEST_LOCAL_BACKUP = 'latest_local_backup';
 const KEY_BACKUP_DIRECTORY = 'backup_directory';
 
 interface FileSystemPermissionDescriptorLike {
@@ -18,10 +19,11 @@ interface FileSystemWritableFileStreamLike {
   close: () => Promise<void>;
 }
 
-interface FileSystemFileHandleLike {
+export interface FileSystemFileHandleLike {
   kind: 'file';
   name: string;
   createWritable: () => Promise<FileSystemWritableFileStreamLike>;
+  getFile?: () => Promise<File>;
 }
 
 export interface FileSystemDirectoryHandleLike {
@@ -31,6 +33,9 @@ export interface FileSystemDirectoryHandleLike {
     name: string,
     options?: { create?: boolean }
   ) => Promise<FileSystemFileHandleLike>;
+  values?: () => AsyncIterable<
+    FileSystemFileHandleLike | { kind: string; name: string }
+  >;
   queryPermission?: (
     descriptor?: FileSystemPermissionDescriptorLike
   ) => Promise<'granted' | 'denied' | 'prompt'>;
@@ -52,6 +57,18 @@ interface MainDatabaseRecord {
   revision?: number;
   savedAt?: string;
   isSeed?: boolean;
+}
+
+export interface LatestLocalBackupSnapshot {
+  fileName: string;
+  exportedAt: string;
+  folderName?: string;
+  db: AppDatabase;
+  uiState?: Record<string, unknown>;
+}
+
+interface LatestLocalBackupRecord extends LatestLocalBackupSnapshot {
+  id: typeof KEY_LATEST_LOCAL_BACKUP;
 }
 
 interface BackupDirectoryRecord {
@@ -418,6 +435,32 @@ export function writeBackupDirectoryHandle(
 
 export function clearBackupDirectoryHandle(): Promise<void> {
   return deleteRecord(STORE_BACKUP_HANDLES, KEY_BACKUP_DIRECTORY);
+}
+
+export function writeLatestLocalBackupSnapshot(
+  snapshot: LatestLocalBackupSnapshot
+): Promise<void> {
+  const record: LatestLocalBackupRecord = {
+    id: KEY_LATEST_LOCAL_BACKUP,
+    ...snapshot,
+  };
+  return putRecord(STORE_APP_DATA, record);
+}
+
+export function readLatestLocalBackupSnapshot(): Promise<LatestLocalBackupSnapshot | null> {
+  return getRecord<LatestLocalBackupRecord>(
+    STORE_APP_DATA,
+    KEY_LATEST_LOCAL_BACKUP
+  ).then((record) => {
+    if (!record || !record.db) return null;
+    return {
+      fileName: record.fileName,
+      exportedAt: record.exportedAt,
+      folderName: record.folderName,
+      db: record.db,
+      uiState: record.uiState,
+    };
+  });
 }
 
 export async function requestPersistentStorage(): Promise<boolean> {

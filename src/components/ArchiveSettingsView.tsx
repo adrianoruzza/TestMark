@@ -1,21 +1,27 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  FolderPlus,
   HardDriveDownload,
   HardDriveUpload,
+  Pencil,
   Settings2,
   Trash2,
+  X,
 } from 'lucide-react';
 import { AppDatabase, SchoolClass } from '../types';
-import { evaluateStudent } from '../utils/calculations';
+import { evaluateStudent, sortClassesAlphabetically } from '../utils/calculations';
 import { exportAllClassesToExcel, exportClassToExcel } from '../utils/excelExport';
 import { exportDatabaseBackupJson, parseBackupFile } from '../utils/storage';
 
 interface ArchiveSettingsViewProps {
   db: AppDatabase;
+  onCreateClass: () => void;
+  onRenameClass: (cls: SchoolClass, newName: string) => void;
   onEditClass: (cls: SchoolClass) => void;
   onRequestDeleteClass: (cls: SchoolClass) => void;
   onOpenClass: (classId: string) => void;
@@ -24,6 +30,8 @@ interface ArchiveSettingsViewProps {
 
 export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
   db,
+  onCreateClass,
+  onRenameClass,
   onEditClass,
   onRequestDeleteClass,
   onOpenClass,
@@ -33,6 +41,50 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
   const [pendingBackup, setPendingBackup] = useState<AppDatabase | null>(null);
   const [backupFileName, setBackupFileName] = useState('');
   const [backupError, setBackupError] = useState('');
+
+  const [renamingClassId, setRenamingClassId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameError, setRenameError] = useState('');
+
+  const sortedClasses = useMemo(
+    () => sortClassesAlphabetically(db.classes),
+    [db.classes]
+  );
+
+  const startInlineRename = (cls: SchoolClass) => {
+    setRenamingClassId(cls.id);
+    setRenameDraft(cls.name);
+    setRenameError('');
+  };
+
+  const cancelInlineRename = () => {
+    setRenamingClassId(null);
+    setRenameDraft('');
+    setRenameError('');
+  };
+
+  const submitInlineRename = (cls: SchoolClass) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      setRenameError('Inserisci un nome valido.');
+      return;
+    }
+
+    const isDuplicate = db.classes.some(
+      (other) =>
+        other.id !== cls.id &&
+        other.name.trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    if (isDuplicate) {
+      setRenameError(`Esiste già una classe "${trimmed}".`);
+      return;
+    }
+
+    if (trimmed !== cls.name) {
+      onRenameClass(cls, trimmed);
+    }
+    cancelInlineRename();
+  };
 
   const handleSelectBackupFile = async (file: File) => {
     setBackupError('');
@@ -62,8 +114,8 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
     }
   })();
 
-  const totalStudents = db.classes.reduce((sum, c) => sum + c.students.length, 0);
-  const totalActivities = db.classes.reduce((sum, c) => sum + c.activities.length, 0);
+  const totalStudents = sortedClasses.reduce((sum, c) => sum + c.students.length, 0);
+  const totalActivities = sortedClasses.reduce((sum, c) => sum + c.activities.length, 0);
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-3 px-2.5 py-2.5 sm:px-4 sm:py-3">
@@ -72,23 +124,33 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <h2 className="text-sm font-semibold text-slate-900">
-              Archivio classi ({db.classes.length})
+              Archivio classi ({sortedClasses.length})
             </h2>
             <span className="text-slate-300" aria-hidden="true">·</span>
             <span className="font-mono text-slate-600 tabular-nums">
               {totalStudents} studenti · {totalActivities} attività
             </span>
           </div>
-          <span className="text-[11px] text-slate-500">
-            Ultimo salvataggio:{' '}
-            <span className="font-mono text-slate-700 tabular-nums">
-              {formattedLastSaved}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-[11px] text-slate-500">
+              Ultimo salvataggio:{' '}
+              <span className="font-mono text-slate-700 tabular-nums">
+                {formattedLastSaved}
+              </span>
             </span>
-          </span>
+            <button
+              type="button"
+              onClick={onCreateClass}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-700 px-3 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span>Nuova classe</span>
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-left text-xs sm:text-sm">
+          <table className="w-full min-w-[660px] border-collapse text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                 <th className="px-3.5 py-2">Classe</th>
@@ -101,30 +163,83 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {db.classes.length === 0 ? (
+              {sortedClasses.length === 0 ? (
                 <tr>
                   <td
                     colSpan={7}
                     className="px-4 py-8 text-center text-sm text-slate-500"
                   >
-                    Nessuna classe creata. Usa &quot;+ Classe&quot; nella barra superiore.
+                    Nessuna classe creata. Clicca su &quot;Nuova classe&quot; per iniziare.
                   </td>
                 </tr>
               ) : (
-                db.classes.map((cls) => {
+                sortedClasses.map((cls) => {
                   const okCount = cls.students.filter(
                     (s) => evaluateStudent(s, cls).allRequirementsMet
                   ).length;
+                  const isRenaming = renamingClassId === cls.id;
                   return (
                     <tr key={cls.id} className="hover:bg-slate-50/70">
                       <td className="px-3.5 py-2">
-                        <button
-                          type="button"
-                          onClick={() => onOpenClass(cls.id)}
-                          className="font-semibold text-blue-700 hover:underline"
-                        >
-                          Classe {cls.name}
-                        </button>
+                        {isRenaming ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              submitInlineRename(cls);
+                            }}
+                            className="flex flex-col gap-1"
+                          >
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                value={renameDraft}
+                                onChange={(e) => {
+                                  setRenameDraft(e.target.value);
+                                  setRenameError('');
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    cancelInlineRename();
+                                  }
+                                }}
+                                autoFocus
+                                aria-label={`Nuovo nome per la classe ${cls.name}`}
+                                className="h-7 w-28 rounded border border-blue-500 bg-white px-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 sm:w-36"
+                              />
+                              <button
+                                type="submit"
+                                title="Salva nuovo nome"
+                                aria-label="Conferma rinomina classe"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded bg-blue-700 text-white hover:bg-blue-800"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelInlineRename}
+                                title="Annulla rinomina"
+                                aria-label="Annulla rinomina classe"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                            {renameError && (
+                              <span className="text-[11px] font-medium text-rose-700">
+                                {renameError}
+                              </span>
+                            )}
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onOpenClass(cls.id)}
+                            className="font-semibold text-blue-700 hover:underline"
+                          >
+                            Classe {cls.name}
+                          </button>
+                        )}
                       </td>
                       <td className="px-3 py-2 font-mono text-xs text-slate-600 tabular-nums">
                         {cls.schoolYear}
@@ -152,6 +267,16 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
                       </td>
                       <td className="px-3.5 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startInlineRename(cls)}
+                            title={`Rinomina classe ${cls.name}`}
+                            aria-label={`Rinomina classe ${cls.name}`}
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span className="hidden md:inline">Rinomina</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => onEditClass(cls)}

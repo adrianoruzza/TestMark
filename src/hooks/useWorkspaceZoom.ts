@@ -256,17 +256,29 @@ export function useWorkspaceZoom(
   );
 
   const zoomIn = useCallback(() => {
+    onGestureStartRef.current?.();
     const next = Math.round((scaleRef.current + ZOOM_STEP) * 10) / 10;
     animateToScale(next);
   }, [animateToScale]);
 
   const zoomOut = useCallback(() => {
+    onGestureStartRef.current?.();
     const next = Math.round((scaleRef.current - ZOOM_STEP) * 10) / 10;
     animateToScale(next);
   }, [animateToScale]);
 
+  const setZoomScale = useCallback(
+    (rawScale: number) => {
+      cancelAnimation();
+      onGestureStartRef.current?.();
+      applyScaleImmediate(rawScale);
+    },
+    [applyScaleImmediate, cancelAnimation]
+  );
+
   const resetZoom = useCallback(() => {
     cancelAnimation();
+    onGestureStartRef.current?.();
     const container = containerRef.current;
     // Restore exact 100% (1.0) cleanly, keeping top-left aligned and removing any zoom offset
     applyScaleImmediate(DEFAULT_WORKSPACE_ZOOM, { x: 0, y: 0 });
@@ -317,6 +329,7 @@ export function useWorkspaceZoom(
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       cancelAnimation();
+      onGestureStartRef.current?.();
 
       const rect = container.getBoundingClientRect();
       const focal: FocalPoint = {
@@ -483,6 +496,7 @@ export function useWorkspaceZoom(
     canZoomOut: zoomPercent > Math.round(MIN_WORKSPACE_ZOOM * 100),
     zoomIn,
     zoomOut,
+    setZoomScale,
     resetZoom,
   };
 }

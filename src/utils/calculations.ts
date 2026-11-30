@@ -63,6 +63,12 @@ export function sortStudentsAlphabetically(students: Student[]): Student[] {
   });
 }
 
+export function sortClassesAlphabetically(classes: SchoolClass[]): SchoolClass[] {
+  return [...classes].sort((a, b) =>
+    a.name.localeCompare(b.name, 'it', { numeric: true, sensitivity: 'base' })
+  );
+}
+
 export function getStudentStatus(student: Student, activityId: string): CompletionStatus {
   return student.records[activityId] ?? 'PENDENTE';
 }
