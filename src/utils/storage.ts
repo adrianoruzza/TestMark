@@ -13,7 +13,6 @@ import {
   readMainDatabaseSnapshotFromIndexedDB,
   readPreviousDatabaseSnapshotFromIndexedDB,
   requestPersistentStorage,
-  writeLatestLocalBackupSnapshot,
   writeMainDatabaseSnapshotToIndexedDB,
 } from './indexedDbStorage';
 
@@ -410,29 +409,135 @@ export function exportDatabaseBackupJson(db: AppDatabase): void {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
-
-  void writeLatestLocalBackupSnapshot({
-    fileName,
-    exportedAt,
-    db,
-  }).catch(() => {});
 }
 
-export async function parseBackupFile(file: File): Promise<AppDatabase> {
+export interface ParsedBackupFileResult {
+  db: AppDatabase;
+  fileName: string;
+  exportedAt: string;
+}
+
+function validateStrictBackupPayload(raw: unknown): ParsedBackupFileResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+
+  if (candidate.version !== undefined && candidate.version !== 1) {
+    throw new Error(
+      'Versione del backup non compatibile con questa versione di TestMark.'
+    );
+  }
+
+  if (!Array.isArray(candidate.classes)) return null;
+
+  // Reject unrelated empty JSON objects that happen to have { classes: [] }
+  if (
+    candidate.classes.length === 0 &&
+    candidate.version !== 1 &&
+    candidate.application !== 'TestMark'
+  ) {
+    return null;
+  }
+
+  // Verify every class entry has valid core structure (never silently drop corrupted classes)
+  for (const clsRaw of candidate.classes) {
+    if (!clsRaw || typeof clsRaw !== 'object' || Array.isArray(clsRaw)) {
+      return null;
+    }
+    const cls = clsRaw as Record<string, unknown>;
+    if (
+      typeof cls.id !== 'string' ||
+      !cls.id.trim() ||
+      typeof cls.name !== 'string' ||
+      !cls.name.trim()
+    ) {
+      return null;
+    }
+    if (cls.activities !== undefined) {
+      if (!Array.isArray(cls.activities)) return null;
+      for (const actRaw of cls.activities) {
+        if (!actRaw || typeof actRaw !== 'object' || Array.isArray(actRaw)) {
+          return null;
+        }
+        const act = actRaw as Record<string, unknown>;
+        if (
+          typeof act.id !== 'string' ||
+          typeof act.title !== 'string' ||
+          typeof act.category !== 'string' ||
+          !CATEGORY_ORDER.includes(act.category as ActivityCategory)
+        ) {
+          return null;
+        }
+      }
+    }
+    if (cls.students !== undefined) {
+      if (!Array.isArray(cls.students)) return null;
+      for (const stuRaw of cls.students) {
+        if (!stuRaw || typeof stuRaw !== 'object' || Array.isArray(stuRaw)) {
+          return null;
+        }
+        const stu = stuRaw as Record<string, unknown>;
+        if (
+          typeof stu.id !== 'string' ||
+          (typeof stu.lastName !== 'string' && typeof stu.firstName !== 'string')
+        ) {
+          return null;
+        }
+      }
+    }
+  }
+
+  const validated = validateDatabase(raw);
+  if (!validated) return null;
+
+  const exportedAt =
+    typeof candidate.exportedAt === 'string' && candidate.exportedAt.trim()
+      ? candidate.exportedAt
+      : validated.updatedAt;
+
+  return {
+    db: validated,
+    fileName: '',
+    exportedAt,
+  };
+}
+
+export async function parseBackupFileWithMeta(
+  file: File
+): Promise<ParsedBackupFileResult> {
+  if (file.name && !file.name.toLowerCase().endsWith('.json')) {
+    throw new Error(
+      'Formato non supportato. Seleziona un file di backup TestMark in formato .json.'
+    );
+  }
+
   const text = await file.text();
+  if (!text.trim()) {
+    throw new Error('Il file selezionato è vuoto.');
+  }
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error('Il file selezionato non è un file JSON valido.');
-  }
-
-  const validated = validateDatabase(parsed);
-  if (!validated) {
     throw new Error(
-      'Struttura del backup non riconosciuta. Assicurati di caricare un file esportato da TestMark.'
+      'Il file selezionato non è un file JSON valido oppure è danneggiato.'
     );
   }
 
-  return validated;
+  const result = validateStrictBackupPayload(parsed);
+  if (!result) {
+    throw new Error(
+      'Struttura del backup non riconosciuta o non compatibile. Seleziona un file esportato da TestMark.'
+    );
+  }
+
+  return {
+    ...result,
+    fileName: file.name,
+  };
+}
+
+export async function parseBackupFile(file: File): Promise<AppDatabase> {
+  const result = await parseBackupFileWithMeta(file);
+  return result.db;
 }

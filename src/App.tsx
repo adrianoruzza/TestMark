@@ -49,10 +49,11 @@ import {
   evaluateStudent,
   sortClassesAlphabetically,
 } from './utils/calculations';
-import { loadLatestLocalBackup, saveBackupToDisk } from './utils/diskBackup';
+import { saveBackupToDisk } from './utils/diskBackup';
 import { exportClassToExcel } from './utils/excelExport';
 import {
   PersistedUiState,
+  parseBackupFileWithMeta,
   readUiStateFromLocalStorage,
   saveUiStateToLocalStorage,
 } from './utils/storage';
@@ -107,6 +108,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastNotification | null>(null);
   const [isBackingUp, setIsBackingUp] = useState(false);
   const [isLoadingBackup, setIsLoadingBackup] = useState(false);
+  const quickBackupInputRef = useRef<HTMLInputElement>(null);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterMenuRef = useRef<HTMLDivElement>(null);
 
@@ -279,87 +281,90 @@ export default function App() {
     [db, dbStatus, isBackingUp, showToast]
   );
 
-  const handleQuickLoadLatestBackup = useCallback(async () => {
+  const handleOpenBackupFilePicker = useCallback(() => {
     if (isLoadingBackup || isBackingUp || dbStatus !== 'ready') return;
-    setIsLoadingBackup(true);
-    try {
-      const result = await loadLatestLocalBackup();
+    quickBackupInputRef.current?.click();
+  }, [dbStatus, isBackingUp, isLoadingBackup]);
 
-      if (result.status === 'not_found') {
-        showToast(result.message, { variant: 'info' });
-        return;
-      }
-
-      if (result.status === 'invalid' || result.status === 'error') {
-        showToast(result.message, { variant: 'error' });
-        return;
-      }
-
-      const backupClasses = sortClassesAlphabetically(result.db.classes);
-      const totalStudents = backupClasses.reduce(
-        (sum, c) => sum + c.students.length,
-        0
-      );
-      const formattedBackupDate = (() => {
-        try {
-          return new Date(result.exportedAt).toLocaleString('it-IT', {
-            day: '2-digit',
-            month: '2-digit',
-            year: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-          });
-        } catch {
-          return result.exportedAt;
-        }
-      })();
-
-      const applyBackup = () => {
-        commitChange(`Caricamento ultimo backup (${result.fileName})`, () => ({
-          ...result.db,
-          classes: backupClasses,
-          activeClassId:
-            result.db.activeClassId &&
-            backupClasses.some((c) => c.id === result.db.activeClassId)
-              ? result.db.activeClassId
-              : backupClasses[0]?.id ?? null,
-          updatedAt: new Date().toISOString(),
-        }));
-        setSearchQuery('');
-        setCategoryFilter('ALL');
-        setRequirementFilter('ALL');
-        setFilterMenuOpen(false);
-        setConfirmState(null);
-        showToast(
-          result.folderName
-            ? `Ultimo backup caricato da ${result.folderName} (${result.fileName}).`
-            : `Ultimo backup caricato (${result.fileName}).`,
-          { variant: 'success' }
+  const handleQuickBackupFileSelected = useCallback(
+    async (file: File) => {
+      if (isLoadingBackup || dbStatus !== 'ready') return;
+      setIsLoadingBackup(true);
+      try {
+        const parsed = await parseBackupFileWithMeta(file);
+        const backupClasses = sortClassesAlphabetically(parsed.db.classes);
+        const totalStudents = backupClasses.reduce(
+          (sum, c) => sum + c.students.length,
+          0
         );
-      };
+        const totalActivities = backupClasses.reduce(
+          (sum, c) => sum + c.activities.length,
+          0
+        );
+        const formattedBackupDate = (() => {
+          try {
+            return new Date(parsed.exportedAt).toLocaleString('it-IT', {
+              day: '2-digit',
+              month: '2-digit',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+          } catch {
+            return '';
+          }
+        })();
 
-      const hasCurrentData =
-        db.classes.length > 0 &&
-        db.classes.some((c) => c.students.length > 0 || c.activities.length > 0);
+        const applyBackup = () => {
+          commitChange(`Ripristino backup (${parsed.fileName})`, () => ({
+            ...parsed.db,
+            classes: backupClasses,
+            activeClassId:
+              parsed.db.activeClassId &&
+              backupClasses.some((c) => c.id === parsed.db.activeClassId)
+                ? parsed.db.activeClassId
+                : backupClasses[0]?.id ?? null,
+            updatedAt: new Date().toISOString(),
+          }));
+          setSearchQuery('');
+          setCategoryFilter('ALL');
+          setRequirementFilter('ALL');
+          setFilterMenuOpen(false);
+          setHistoryStudentId(null);
+          setActivityModalOpen(false);
+          setEditingActivity(null);
+          setStudentModalOpen(false);
+          setClassModalOpen(false);
+          setEditingClassTarget(null);
+          setMoveCopyOpen(false);
+          setMoveCopyStudentId(null);
+          setConfirmState(null);
+          showToast(`Backup "${parsed.fileName}" importato e salvato correttamente.`, {
+            variant: 'success',
+          });
+        };
 
-      if (hasCurrentData) {
-        const locationLabel = result.folderName
-          ? ` nella cartella "${result.folderName}"`
-          : '';
+        const datePart = formattedBackupDate ? ` del ${formattedBackupDate}` : '';
         setConfirmState({
-          title: 'Caricare l’ultimo backup disponibile?',
-          description: `I dati attualmente visualizzati verranno sostituiti con il backup "${result.fileName}"${locationLabel} del ${formattedBackupDate} (${backupClasses.length} classi, ${totalStudents} studenti). Potrai comunque annullare con UNDO.`,
-          confirmLabel: 'Carica backup',
+          title: 'Ripristinare il backup selezionato?',
+          description: `I dati attualmente presenti in TestMark verranno sostituiti con "${parsed.fileName}"${datePart} (${backupClasses.length} classi, ${totalStudents} studenti, ${totalActivities} attività). Potrai comunque annullare con UNDO.`,
+          confirmLabel: 'Ripristina backup',
           variant: 'danger',
           onConfirm: applyBackup,
         });
-      } else {
-        applyBackup();
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Il file selezionato non è un backup valido di TestMark. Nessun dato è stato modificato.',
+          { variant: 'error' }
+        );
+      } finally {
+        setIsLoadingBackup(false);
       }
-    } finally {
-      setIsLoadingBackup(false);
-    }
-  }, [commitChange, db.classes, dbStatus, isBackingUp, isLoadingBackup, showToast]);
+    },
+    [commitChange, dbStatus, isLoadingBackup, showToast]
+  );
 
   const anyModalOpen =
     activityModalOpen ||
@@ -1216,12 +1221,27 @@ export default function App() {
                 <Save className="h-4 w-4" />
               </button>
               <div className="h-4 w-px bg-slate-200" aria-hidden="true" />
+              <input
+                ref={quickBackupInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) {
+                    void handleQuickBackupFileSelected(file);
+                  }
+                }}
+                aria-hidden="true"
+                tabIndex={-1}
+                className="hidden"
+              />
               <button
                 type="button"
-                onClick={() => void handleQuickLoadLatestBackup()}
+                onClick={handleOpenBackupFilePicker}
                 disabled={isLoadingBackup || isBackingUp}
-                title="Carica ultimo backup"
-                aria-label="Carica ultimo backup"
+                title="Carica backup"
+                aria-label="Carica backup"
                 className="inline-flex h-8 min-w-[34px] items-center justify-center gap-1 rounded px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent whitespace-nowrap"
               >
                 {isLoadingBackup ? (
