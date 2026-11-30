@@ -33,7 +33,7 @@
 }
 
 .register-zoom-table {
-  min-width: max(100%, calc(100% / var(--register-zoom, 1)));
+  min-width: calc(100% / var(--register-zoom, 1));
 }
 
 .register-scroll::-webkit-scrollbar {

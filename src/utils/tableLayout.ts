@@ -4,8 +4,8 @@ export type TableViewportTier = 'compact' | 'tablet' | 'desktop';
 
 export const ACTIVITY_COL_WIDTH: Record<TableViewportTier, number> = {
   compact: 112,
-  tablet: 120,
-  desktop: 122,
+  tablet: 118,
+  desktop: 120,
 };
 
 export const SUMMARY_COL_WIDTH: Record<TableViewportTier, number> = {
@@ -17,9 +17,9 @@ export const SUMMARY_COL_WIDTH: Record<TableViewportTier, number> = {
 export const EMPTY_ACTIVITIES_COL_WIDTH = 220;
 
 const STUDENT_COL_BOUNDS: Record<TableViewportTier, { min: number; max: number }> = {
-  compact: { min: 148, max: 218 },
-  tablet: { min: 168, max: 252 },
-  desktop: { min: 184, max: 282 },
+  compact: { min: 140, max: 220 },
+  tablet: { min: 152, max: 260 },
+  desktop: { min: 156, max: 280 },
 };
 
 let measureContext: CanvasRenderingContext2D | null | undefined;
@@ -39,15 +39,23 @@ function getMeasureContext(): CanvasRenderingContext2D | null {
   return measureContext;
 }
 
-function measureStudentNameWidth(fullName: string): number {
+function measureStudentNameWidth(lastName: string, firstName: string): number {
+  const cleanLast = lastName.trim();
+  const cleanFirst = firstName.trim();
   const ctx = getMeasureContext();
   if (ctx) {
-    ctx.font =
-      '500 12.5px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    return ctx.measureText(fullName).width;
+    const family =
+      '"DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.font = `500 12.5px ${family}`;
+    const lastW = ctx.measureText(cleanLast).width;
+    const spaceW = cleanLast && cleanFirst ? ctx.measureText(' ').width : 0;
+    ctx.font = `400 12.5px ${family}`;
+    const firstW = ctx.measureText(cleanFirst).width;
+    return lastW + spaceW + firstW;
   }
   // Deterministic fallback when Canvas 2D is unavailable (e.g. non-DOM tests)
-  return fullName.length * 7.2;
+  const full = `${cleanLast} ${cleanFirst}`.trim();
+  return full.length * 7.1;
 }
 
 export function getViewportTier(windowWidth: number): TableViewportTier {
@@ -58,10 +66,10 @@ export function getViewportTier(windowWidth: number): TableViewportTier {
 
 /**
  * Computes a deterministic, stable width for the sticky Student column based ONLY
- * on the longest student name in the class and the viewport tier.
+ * on the longest student name in the class plus a small readability margin.
  *
- * Independent of the number of activities so adding or removing columns never
- * resizes the Student column or causes horizontal layout jumps.
+ * Completely independent of the number of activities so having 1, 2, or many
+ * activities (or deleting them) never stretches or widens the Student column.
  */
 export function computeStableStudentColumnWidth(
   students: Student[],
@@ -76,8 +84,7 @@ export function computeStableStudentColumnWidth(
   let anyHistory = false;
 
   for (const stu of students) {
-    const fullName = `${stu.lastName} ${stu.firstName}`.trim();
-    const w = measureStudentNameWidth(fullName);
+    const w = measureStudentNameWidth(stu.lastName, stu.firstName);
     if (w > widestNamePx) widestNamePx = w;
     if (stu.archivedHistory && stu.archivedHistory.length > 0) {
       anyHistory = true;
@@ -85,19 +92,16 @@ export function computeStableStudentColumnWidth(
   }
 
   const horizontalPadding = tier === 'compact' ? 20 : 24;
-  const indexNumberAndGap = tier === 'compact' ? 24 : 28;
-  const historyIconSpace = anyHistory ? 18 : 0;
-  // On desktop (lg+), reserve compact space for hover action buttons so names stay legible
-  const hoverActionsSpace = tier === 'desktop' ? 42 : 0;
-  const safetyBuffer = 10;
+  const indexNumberAndGap = 26;
+  const historyIconSpace = anyHistory ? 16 : 0;
+  const readabilityMargin = 12;
 
   const rawWidth = Math.ceil(
     widestNamePx +
       horizontalPadding +
       indexNumberAndGap +
       historyIconSpace +
-      hoverActionsSpace +
-      safetyBuffer
+      readabilityMargin
   );
 
   return Math.max(bounds.min, Math.min(bounds.max, rawWidth));

@@ -360,6 +360,8 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                 />
               ))
             )}
+            {/* Dedicated auto-width spacer column absorbs any leftover horizontal space so fixed columns never stretch */}
+            <col />
             <col style={{ width: `${columnLayout.summaryColWidth}px` }} />
           </colgroup>
           <thead>
@@ -494,6 +496,12 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                 })
               )}
 
+              {/* Empty spacer header: absorbs remaining viewport width after activities without stretching fixed columns */}
+              <th
+                aria-hidden="true"
+                className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/70 p-0"
+              />
+
               {/* Sticky Top-Right: Riepilogo column (compact & fixed width) */}
               <th
                 scope="col"
@@ -528,7 +536,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
             {evaluatedStudents.length === 0 ? (
               <tr>
                 <td
-                  colSpan={sortedActivities.length + 2}
+                  colSpan={Math.max(1, sortedActivities.length) + 3}
                   className="px-6 py-10 text-center text-sm text-slate-500"
                 >
                   Nessuno studente corrisponde ai filtri applicati.
@@ -539,7 +547,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                 const rowAllMet = evaluation.allRequirementsMet;
                 return (
                   <tr key={student.id} className="group">
-                    {/* Sticky Left: Student Number & Name (compact height) */}
+                    {/* Sticky Left: Student Number & Name (compact height, exact fitted width) */}
                     <td
                       className={`sticky left-0 z-10 border-b border-r border-slate-200 px-2.5 py-0.5 shadow-[1px_0_0_0_#e2e8f0] transition-colors sm:px-3 ${
                         rowAllMet
@@ -547,8 +555,8 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                           : 'bg-white group-hover:bg-slate-50'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <div className="flex min-w-0 items-center gap-1.5">
+                      <div className="relative flex items-center">
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
                           <span className="w-5 shrink-0 font-mono text-[10.5px] text-slate-400 tabular-nums">
                             {originalIndex}.
                           </span>
@@ -575,12 +583,18 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                           )}
                         </div>
 
-                        <div className="hidden shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 lg:flex">
+                        <div
+                          className={`pointer-events-none absolute right-0 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-md px-0.5 py-0.5 opacity-0 shadow-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 lg:flex ${
+                            rowAllMet
+                              ? 'bg-emerald-50/95 ring-1 ring-emerald-200/70'
+                              : 'bg-slate-50/95 ring-1 ring-slate-200/80'
+                          }`}
+                        >
                           <button
                             type="button"
                             onClick={() => onOpenMoveCopyStudent(student.id)}
                             title="Sposta o copia in un'altra classe"
-                            className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                            className="rounded p-0.5 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
                           >
                             <ArrowRightLeft className="h-3.5 w-3.5" />
                           </button>
@@ -588,7 +602,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                             type="button"
                             onClick={() => onOpenStudentHistory(student)}
                             title="Modifica o visualizza storico"
-                            className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                            className="rounded p-0.5 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -695,6 +709,16 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                         );
                       })
                     )}
+
+                    {/* Empty spacer cell: keeps leftover horizontal space open after the last activity */}
+                    <td
+                      aria-hidden="true"
+                      className={`border-b border-slate-100 p-0 transition-colors ${
+                        rowAllMet
+                          ? 'bg-emerald-50/15 group-hover:bg-emerald-50/35'
+                          : 'bg-slate-50/20 group-hover:bg-slate-50/60'
+                      }`}
+                    />
 
                     {/* Sticky Right: Riepilogo column (compact & space-optimized) */}
                     <td
