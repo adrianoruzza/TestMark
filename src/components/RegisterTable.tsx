@@ -1,10 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertCircle,
   ArrowRightLeft,
   Check,
-  CheckCircle2,
   ChevronDown,
   Clock,
   FileText,
@@ -27,14 +25,12 @@ import {
   Activity,
   ActivityCategory,
   CATEGORY_META,
-  CATEGORY_ORDER,
   CompletionStatus,
   STATUS_META,
   SchoolClass,
   Student,
 } from '../types';
 import {
-  evaluateStudent,
   formatFullDate,
   formatShortDate,
   getStudentStatus,
@@ -52,7 +48,6 @@ interface RegisterTableProps {
   schoolClass: SchoolClass;
   searchQuery: string;
   categoryFilter: ActivityCategory | 'ALL';
-  requirementFilter: 'ALL' | 'OK' | 'CARENZA';
   disableZoomShortcuts?: boolean;
   onUpdateStatus: (
     studentId: string,
@@ -132,7 +127,6 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
   schoolClass,
   searchQuery,
   categoryFilter,
-  requirementFilter,
   disableZoomShortcuts = false,
   onUpdateStatus,
   onBulkSetActivityStatus,
@@ -259,7 +253,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
     };
   }, [openCellMenu, schoolClass.students, schoolClass.activities]);
 
-  const evaluatedStudents = useMemo(() => {
+  const filteredStudents = useMemo(() => {
     const alphabetical = sortStudentsAlphabetically(schoolClass.students);
     const q = searchQuery.trim().toLowerCase();
 
@@ -267,19 +261,14 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
       .map((student, originalIndex) => ({
         student,
         originalIndex: originalIndex + 1,
-        evaluation: evaluateStudent(student, schoolClass),
       }))
-      .filter(({ student, evaluation }) => {
-        if (q) {
-          const full = `${student.lastName} ${student.firstName}`.toLowerCase();
-          const rev = `${student.firstName} ${student.lastName}`.toLowerCase();
-          if (!full.includes(q) && !rev.includes(q)) return false;
-        }
-        if (requirementFilter === 'OK' && !evaluation.allRequirementsMet) return false;
-        if (requirementFilter === 'CARENZA' && evaluation.allRequirementsMet) return false;
-        return true;
+      .filter(({ student }) => {
+        if (!q) return true;
+        const full = `${student.lastName} ${student.firstName}`.toLowerCase();
+        const rev = `${student.firstName} ${student.lastName}`.toLowerCase();
+        return full.includes(q) || rev.includes(q);
       });
-  }, [schoolClass, searchQuery, requirementFilter]);
+  }, [schoolClass.students, searchQuery]);
 
   const handleCellKeyDown = (
     e: React.KeyboardEvent,
@@ -362,7 +351,6 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
             )}
             {/* Dedicated auto-width spacer column absorbs any leftover horizontal space so fixed columns never stretch */}
             <col />
-            <col style={{ width: `${columnLayout.summaryColWidth}px` }} />
           </colgroup>
           <thead>
             <tr>
@@ -377,7 +365,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                       Studente
                     </div>
                     <div className="text-[11px] font-normal text-slate-500 tabular-nums">
-                      {evaluatedStudents.length}/{schoolClass.students.length}
+                      {filteredStudents.length}/{schoolClass.students.length}
                     </div>
                   </div>
                   <span className="font-mono text-[10px] font-medium text-slate-400">
@@ -501,60 +489,25 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                 aria-hidden="true"
                 className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/70 p-0"
               />
-
-              {/* Sticky Top-Right: Riepilogo column (compact & fixed width) */}
-              <th
-                scope="col"
-                className="sticky right-0 top-0 z-30 border-b border-l border-slate-200 bg-slate-50 px-1.5 py-1.5 align-bottom shadow-[-1px_0_0_0_#e2e8f0] sm:px-2"
-              >
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[11px] font-semibold text-slate-900 sm:text-xs">
-                      Riepilogo
-                    </span>
-                    <span className="text-[10px] font-medium text-slate-500">
-                      Esito
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 font-mono text-[10px] font-normal text-slate-500 tabular-nums">
-                    <span title="Minimo Compiti grafici">
-                      G:{schoolClass.minimums.COMPITO_GRAFICO}
-                    </span>
-                    <span title="Minimo Interrogazioni orali">
-                      O:{schoolClass.minimums.INTERROGAZIONE_ORALE}
-                    </span>
-                    <span title="Minimo Consegne pratiche">
-                      P:{schoolClass.minimums.CONSEGNA_PRATICO}
-                    </span>
-                  </div>
-                </div>
-              </th>
             </tr>
           </thead>
 
           <tbody>
-            {evaluatedStudents.length === 0 ? (
+            {filteredStudents.length === 0 ? (
               <tr>
                 <td
-                  colSpan={Math.max(1, sortedActivities.length) + 3}
+                  colSpan={Math.max(1, sortedActivities.length) + 2}
                   className="px-6 py-10 text-center text-sm text-slate-500"
                 >
                   Nessuno studente corrisponde ai filtri applicati.
                 </td>
               </tr>
             ) : (
-              evaluatedStudents.map(({ student, originalIndex, evaluation }) => {
-                const rowAllMet = evaluation.allRequirementsMet;
+              filteredStudents.map(({ student, originalIndex }) => {
                 return (
                   <tr key={student.id} className="group">
                     {/* Sticky Left: Student Number & Name (compact height, exact fitted width) */}
-                    <td
-                      className={`sticky left-0 z-10 border-b border-r border-slate-200 px-2.5 py-0.5 shadow-[1px_0_0_0_#e2e8f0] transition-colors sm:px-3 ${
-                        rowAllMet
-                          ? 'bg-emerald-50/45 group-hover:bg-emerald-50/80'
-                          : 'bg-white group-hover:bg-slate-50'
-                      }`}
-                    >
+                    <td className="sticky left-0 z-10 border-b border-r border-slate-200 bg-white px-2.5 py-0.5 shadow-[1px_0_0_0_#e2e8f0] transition-colors group-hover:bg-slate-50 sm:px-3">
                       <div className="relative flex items-center">
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
                           <span className="w-5 shrink-0 font-mono text-[10.5px] text-slate-400 tabular-nums">
@@ -583,13 +536,7 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                           )}
                         </div>
 
-                        <div
-                          className={`pointer-events-none absolute right-0 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-md px-0.5 py-0.5 opacity-0 shadow-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 lg:flex ${
-                            rowAllMet
-                              ? 'bg-emerald-50/95 ring-1 ring-emerald-200/70'
-                              : 'bg-slate-50/95 ring-1 ring-slate-200/80'
-                          }`}
-                        >
+                        <div className="pointer-events-none absolute right-0 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-md bg-slate-50/95 px-0.5 py-0.5 opacity-0 shadow-xs ring-1 ring-slate-200/80 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 lg:flex">
                           <button
                             type="button"
                             onClick={() => onOpenMoveCopyStudent(student.id)}
@@ -713,70 +660,8 @@ export const RegisterTable: React.FC<RegisterTableProps> = ({
                     {/* Empty spacer cell: keeps leftover horizontal space open after the last activity */}
                     <td
                       aria-hidden="true"
-                      className={`border-b border-slate-100 p-0 transition-colors ${
-                        rowAllMet
-                          ? 'bg-emerald-50/15 group-hover:bg-emerald-50/35'
-                          : 'bg-slate-50/20 group-hover:bg-slate-50/60'
-                      }`}
+                      className="border-b border-slate-100 bg-slate-50/20 p-0 transition-colors group-hover:bg-slate-50/60"
                     />
-
-                    {/* Sticky Right: Riepilogo column (compact & space-optimized) */}
-                    <td
-                      className={`sticky right-0 z-10 border-b border-l border-slate-200 px-1.5 py-0.5 shadow-[-1px_0_0_0_#e2e8f0] transition-colors sm:px-2 ${
-                        rowAllMet
-                          ? 'bg-emerald-50/75 group-hover:bg-emerald-100/60'
-                          : 'bg-white group-hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        {/* Per-category ratios */}
-                        <div className="flex items-center gap-0.5 font-mono text-[10px] leading-tight tabular-nums">
-                          {CATEGORY_ORDER.map((cat) => {
-                            const catEval = evaluation.byCategory[cat];
-                            const meta = CATEGORY_META[cat];
-                            return (
-                              <span
-                                key={cat}
-                                title={`${meta.pluralLabel}: ${catEval.completedTotal}/${catEval.minimum} svolti${
-                                  catEval.completedArchived > 0 &&
-                                  schoolClass.includeArchivedInCount
-                                    ? ` (incl. ${catEval.completedArchived} storico)`
-                                    : ''
-                                } · Assenze: ${catEval.absentCount} · Non svolti: ${catEval.notDoneCount}`}
-                                className={`rounded px-1 py-0.5 font-semibold tracking-tight whitespace-nowrap ${
-                                  catEval.met
-                                    ? 'bg-emerald-100/80 text-emerald-900'
-                                    : 'bg-amber-100/90 text-amber-900'
-                                }`}
-                              >
-                                {meta.code}:{catEval.completedTotal}/{catEval.minimum}
-                              </span>
-                            );
-                          })}
-                        </div>
-
-                        {/* Overall status indicator (color + text + icon) */}
-                        {rowAllMet ? (
-                          <div
-                            className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-emerald-800"
-                            title="Tutti i requisiti minimi raggiunti"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                            <span className="hidden sm:inline">OK</span>
-                          </div>
-                        ) : (
-                          <div
-                            className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-amber-800"
-                            title={`Carenza: ${evaluation.deficitSummary}`}
-                          >
-                            <AlertCircle className="h-3.5 w-3.5 text-amber-600" />
-                            <span className="font-mono text-[10.5px] tabular-nums">
-                              -{evaluation.totalMissing}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    </td>
                   </tr>
                 );
               })

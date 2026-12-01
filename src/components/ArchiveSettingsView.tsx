@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppDatabase, SchoolClass } from '../types';
-import { evaluateStudent, sortClassesAlphabetically } from '../utils/calculations';
+import { sortClassesAlphabetically } from '../utils/calculations';
 import { exportAllClassesToExcel, exportClassToExcel } from '../utils/excelExport';
 import { exportDatabaseBackupJson, parseBackupFile } from '../utils/storage';
 
@@ -157,8 +157,6 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
                 <th className="px-3 py-2">Anno</th>
                 <th className="px-3 py-2 text-right">Studenti</th>
                 <th className="px-3 py-2 text-right">Attività</th>
-                <th className="px-3 py-2">Minimi (G/O/P)</th>
-                <th className="px-3 py-2">In regola</th>
                 <th className="px-3.5 py-2 text-right">Azioni</th>
               </tr>
             </thead>
@@ -166,7 +164,7 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
               {sortedClasses.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={5}
                     className="px-4 py-8 text-center text-sm text-slate-500"
                   >
                     Nessuna classe creata. Clicca su &quot;Nuova classe&quot; per iniziare.
@@ -174,9 +172,6 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
                 </tr>
               ) : (
                 sortedClasses.map((cls) => {
-                  const okCount = cls.students.filter(
-                    (s) => evaluateStudent(s, cls).allRequirementsMet
-                  ).length;
                   const isRenaming = renamingClassId === cls.id;
                   return (
                     <tr key={cls.id} className="hover:bg-slate-50/70">
@@ -250,21 +245,6 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
                       <td className="px-3 py-2 text-right font-mono text-xs text-slate-800 tabular-nums">
                         {cls.activities.length}
                       </td>
-                      <td className="px-3 py-2 font-mono text-xs text-slate-700 tabular-nums">
-                        {cls.minimums.COMPITO_GRAFICO}/{cls.minimums.INTERROGAZIONE_ORALE}/
-                        {cls.minimums.CONSEGNA_PRATICO}
-                      </td>
-                      <td className="px-3 py-2 font-mono text-xs tabular-nums">
-                        <span
-                          className={
-                            cls.students.length > 0 && okCount === cls.students.length
-                              ? 'font-semibold text-emerald-700'
-                              : 'text-slate-700'
-                          }
-                        >
-                          {okCount}/{cls.students.length}
-                        </span>
-                      </td>
                       <td className="px-3.5 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -280,12 +260,12 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onEditClass(cls)}
-                            title="Impostazioni e minimi"
+                            title={`Impostazioni classe ${cls.name}`}
                             aria-label={`Impostazioni classe ${cls.name}`}
                             className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
                             <Settings2 className="h-3.5 w-3.5" />
-                            <span className="hidden md:inline">Minimi</span>
+                            <span className="hidden md:inline">Impostazioni</span>
                           </button>
                           <button
                             type="button"
@@ -329,7 +309,7 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
               </h2>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-              File multi-foglio con <strong>Resoconto Generale</strong> e una scheda per ciascuna classe, con conteggi per categoria e carenze.
+              File multi-foglio con <strong>Resoconto Generale</strong> e una scheda per ciascuna classe, con conteggi per categoria, assenze e prove non svolte.
             </p>
           </div>
 
@@ -356,7 +336,7 @@ export const ArchiveSettingsView: React.FC<ArchiveSettingsViewProps> = ({
               </h2>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-              Copia integrale di classi, studenti, attività, minimi e storico trasferimenti, ripristinabile su qualsiasi browser.
+              Copia integrale di classi, studenti, attività e storico trasferimenti, ripristinabile su qualsiasi browser.
             </p>
 
             {backupError && (

@@ -2,7 +2,6 @@ import {
   Activity,
   ActivityCategory,
   ArchivedActivityEntry,
-  CATEGORY_META,
   CATEGORY_ORDER,
   CompletionStatus,
   SchoolClass,
@@ -15,9 +14,6 @@ export interface CategoryEvaluation {
   completedCurrent: number;
   completedArchived: number;
   completedTotal: number;
-  minimum: number;
-  missing: number;
-  met: boolean;
   absentCount: number;
   notDoneCount: number;
   pendingCount: number;
@@ -29,21 +25,15 @@ export interface MissedActivityDetail {
   category: ActivityCategory;
   date: string;
   status: 'ASSENTE' | 'NON_SVOLTO';
-  fromArchive?: string;
 }
 
 export interface StudentEvaluation {
   student: Student;
   schoolClass: SchoolClass;
   byCategory: Record<ActivityCategory, CategoryEvaluation>;
-  allRequirementsMet: boolean;
-  totalMissing: number;
   totalCompleted: number;
-  totalMinimum: number;
   totalAbsent: number;
   totalNotDone: number;
-  deficitParts: string[];
-  deficitSummary: string;
   missedActivities: MissedActivityDetail[];
 }
 
@@ -86,9 +76,6 @@ export function evaluateStudent(
       completedCurrent: 0,
       completedArchived: 0,
       completedTotal: 0,
-      minimum: Math.max(0, Number(schoolClass.minimums[cat]) || 0),
-      missing: 0,
-      met: true,
       absentCount: 0,
       notDoneCount: 0,
       pendingCount: 0,
@@ -137,49 +124,25 @@ export function evaluateStudent(
     }
   }
 
-  let allRequirementsMet = true;
-  let totalMissing = 0;
   let totalCompleted = 0;
-  let totalMinimum = 0;
   let totalAbsent = 0;
   let totalNotDone = 0;
-  const deficitParts: string[] = [];
 
   for (const cat of CATEGORY_ORDER) {
     const bucket = byCategory[cat];
     bucket.completedTotal = bucket.completedCurrent + bucket.completedArchived;
-    bucket.missing = Math.max(0, bucket.minimum - bucket.completedTotal);
-    bucket.met = bucket.completedTotal >= bucket.minimum;
-
-    if (!bucket.met) {
-      allRequirementsMet = false;
-      const meta = CATEGORY_META[cat];
-      const label = bucket.missing === 1 ? meta.singularDeficit : meta.pluralDeficit;
-      deficitParts.push(`${bucket.missing} ${label}`);
-    }
-
-    totalMissing += bucket.missing;
     totalCompleted += bucket.completedTotal;
-    totalMinimum += bucket.minimum;
     totalAbsent += bucket.absentCount;
     totalNotDone += bucket.notDoneCount;
   }
-
-  const deficitSummary =
-    deficitParts.length === 0 ? 'Requisiti soddisfatti' : deficitParts.join(', ');
 
   return {
     student,
     schoolClass,
     byCategory,
-    allRequirementsMet,
-    totalMissing,
     totalCompleted,
-    totalMinimum,
     totalAbsent,
     totalNotDone,
-    deficitParts,
-    deficitSummary,
     missedActivities,
   };
 }

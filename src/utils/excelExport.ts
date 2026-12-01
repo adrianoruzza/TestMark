@@ -14,6 +14,18 @@ import {
   sortStudentsAlphabetically,
 } from './calculations';
 
+/**
+ * Neutralizes spreadsheet formula injection (CSV/Excel DDE & formula execution)
+ * by prefixing strings that start with formula trigger characters.
+ */
+export function sanitizeExcelCell(value: string): string {
+  if (!value) return '';
+  if (/^[\t\r ]*[=+\-@]/.test(value) || value.startsWith('\t') || value.startsWith('\r')) {
+    return `'${value}`;
+  }
+  return value;
+}
+
 function sanitizeSheetName(name: string): string {
   const cleaned = name.replace(/[\\/?*[\]:]/g, ' ').trim() || 'Classe';
   return cleaned.slice(0, 31);
@@ -23,56 +35,55 @@ function buildClassWorksheet(schoolClass: SchoolClass): XLSX.WorkSheet {
   const sortedActivities = sortActivitiesChronologically(schoolClass.activities);
   const sortedStudents = sortStudentsAlphabetically(schoolClass.students);
 
-  const headerRow1 = [
+  const headerRow = [
     'N.',
     'Cognome',
     'Nome',
-    ...sortedActivities.map(
-      (a) => `${a.title} (${CATEGORY_META[a.category].shortLabel} - ${formatFullDate(a.date)})`
+    ...sortedActivities.map((a) =>
+      sanitizeExcelCell(
+        `${a.title} (${CATEGORY_META[a.category].shortLabel} - ${formatFullDate(a.date)})`
+      )
     ),
-    `Compiti grafici (min ${schoolClass.minimums.COMPITO_GRAFICO})`,
-    `Interrogazioni orali (min ${schoolClass.minimums.INTERROGAZIONE_ORALE})`,
-    `Consegne pratiche (min ${schoolClass.minimums.CONSEGNA_PRATICO})`,
+    'Compiti grafici svolti',
+    'Interrogazioni orali svolte',
+    'Consegne pratiche svolte',
+    'Totale svolti',
     'Assenze',
     'Non svolti',
-    'Situazione',
-    'Carenze',
   ];
 
   const dataRows = sortedStudents.map((student, idx) => {
     const evalResult = evaluateStudent(student, schoolClass);
     return [
       idx + 1,
-      student.lastName,
-      student.firstName,
+      sanitizeExcelCell(student.lastName),
+      sanitizeExcelCell(student.firstName),
       ...sortedActivities.map((act) => {
         const status = getStudentStatus(student, act.id);
         return status === 'PENDENTE' ? '' : STATUS_META[status].label;
       }),
-      `${evalResult.byCategory.COMPITO_GRAFICO.completedTotal}/${evalResult.byCategory.COMPITO_GRAFICO.minimum}`,
-      `${evalResult.byCategory.INTERROGAZIONE_ORALE.completedTotal}/${evalResult.byCategory.INTERROGAZIONE_ORALE.minimum}`,
-      `${evalResult.byCategory.CONSEGNA_PRATICO.completedTotal}/${evalResult.byCategory.CONSEGNA_PRATICO.minimum}`,
+      evalResult.byCategory.COMPITO_GRAFICO.completedTotal,
+      evalResult.byCategory.INTERROGAZIONE_ORALE.completedTotal,
+      evalResult.byCategory.CONSEGNA_PRATICO.completedTotal,
+      evalResult.totalCompleted,
       evalResult.totalAbsent,
       evalResult.totalNotDone,
-      evalResult.allRequirementsMet ? 'IN REGOLA' : 'CARENZA',
-      evalResult.allRequirementsMet ? '' : evalResult.deficitSummary,
     ];
   });
 
-  const sheet = XLSX.utils.aoa_to_sheet([headerRow1, ...dataRows]);
+  const sheet = XLSX.utils.aoa_to_sheet([headerRow, ...dataRows]);
 
   sheet['!cols'] = [
     { wch: 5 },
     { wch: 18 },
     { wch: 16 },
     ...sortedActivities.map(() => ({ wch: 20 })),
-    { wch: 18 },
     { wch: 20 },
-    { wch: 20 },
+    { wch: 24 },
+    { wch: 22 },
+    { wch: 14 },
     { wch: 10 },
     { wch: 12 },
-    { wch: 14 },
-    { wch: 32 },
   ];
 
   return sheet;
@@ -83,32 +94,33 @@ function buildReportWorksheet(evaluations: StudentEvaluation[]): XLSX.WorkSheet 
     'Classe',
     'Cognome',
     'Nome',
-    'Compiti grafici',
-    'Stato Grafici',
-    'Interrogazioni orali',
-    'Stato Orali',
-    'Consegne pratiche',
-    'Stato Pratici',
-    'Assenze da recuperare',
+    'Compiti grafici svolti',
+    'Interrogazioni orali svolte',
+    'Consegne pratiche svolte',
+    'Totale svolti',
+    'Assenze',
     'Non svolti',
-    'Situazione complessiva',
-    'Dettaglio carenze',
+    'Prove da recuperare',
   ];
 
   const rows = evaluations.map((ev) => [
-    ev.schoolClass.name,
-    ev.student.lastName,
-    ev.student.firstName,
-    `${ev.byCategory.COMPITO_GRAFICO.completedTotal}/${ev.byCategory.COMPITO_GRAFICO.minimum}`,
-    ev.byCategory.COMPITO_GRAFICO.met ? 'OK' : 'DA RECUPERARE',
-    `${ev.byCategory.INTERROGAZIONE_ORALE.completedTotal}/${ev.byCategory.INTERROGAZIONE_ORALE.minimum}`,
-    ev.byCategory.INTERROGAZIONE_ORALE.met ? 'OK' : 'DA RECUPERARE',
-    `${ev.byCategory.CONSEGNA_PRATICO.completedTotal}/${ev.byCategory.CONSEGNA_PRATICO.minimum}`,
-    ev.byCategory.CONSEGNA_PRATICO.met ? 'OK' : 'DA RECUPERARE',
+    sanitizeExcelCell(ev.schoolClass.name),
+    sanitizeExcelCell(ev.student.lastName),
+    sanitizeExcelCell(ev.student.firstName),
+    ev.byCategory.COMPITO_GRAFICO.completedTotal,
+    ev.byCategory.INTERROGAZIONE_ORALE.completedTotal,
+    ev.byCategory.CONSEGNA_PRATICO.completedTotal,
+    ev.totalCompleted,
     ev.totalAbsent,
     ev.totalNotDone,
-    ev.allRequirementsMet ? 'IN REGOLA' : 'CARENZA',
-    ev.allRequirementsMet ? '' : ev.deficitSummary,
+    sanitizeExcelCell(
+      ev.missedActivities
+        .map(
+          (m) =>
+            `${m.status === 'ASSENTE' ? 'Ass.' : 'Non sv.'}: ${m.title} (${formatFullDate(m.date)})`
+        )
+        .join('; ')
+    ),
   ]);
 
   const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
@@ -116,16 +128,13 @@ function buildReportWorksheet(evaluations: StudentEvaluation[]): XLSX.WorkSheet 
     { wch: 10 },
     { wch: 18 },
     { wch: 16 },
-    { wch: 16 },
-    { wch: 15 },
-    { wch: 18 },
-    { wch: 15 },
-    { wch: 18 },
-    { wch: 15 },
-    { wch: 18 },
-    { wch: 12 },
     { wch: 20 },
-    { wch: 36 },
+    { wch: 24 },
+    { wch: 22 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 42 },
   ];
   return sheet;
 }
@@ -135,7 +144,7 @@ export function exportClassToExcel(schoolClass: SchoolClass): void {
   const ws = buildClassWorksheet(schoolClass);
   XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName(`Classe ${schoolClass.name}`));
   const dateStr = new Date().toISOString().slice(0, 10);
-  const safeName = schoolClass.name.replace(/\s+/g, '_');
+  const safeName = schoolClass.name.replace(/[^\w.-]+/g, '_');
   XLSX.writeFile(wb, `registro-classe-${safeName}-${dateStr}.xlsx`);
 }
 
@@ -167,24 +176,28 @@ export function exportAllClassesToExcel(classes: SchoolClass[]): void {
   XLSX.writeFile(wb, `registro-prove-completo-${dateStr}.xlsx`);
 }
 
-export function exportResocontoToExcel(evaluations: StudentEvaluation[], label = 'resoconto'): void {
+export function exportResocontoToExcel(
+  evaluations: StudentEvaluation[],
+  label = 'resoconto'
+): void {
   const wb = XLSX.utils.book_new();
   const ws = buildReportWorksheet(evaluations);
-  XLSX.utils.book_append_sheet(wb, ws, 'Resoconto Carenze');
+  XLSX.utils.book_append_sheet(wb, ws, 'Resoconto Prove');
 
-  // Also add a summary sheet by category
-  const total = evaluations.length;
-  const okCount = evaluations.filter((e) => e.allRequirementsMet).length;
-  const carenzeCount = total - okCount;
+  const totalStudents = evaluations.length;
+  const totalCompleted = evaluations.reduce((sum, e) => sum + e.totalCompleted, 0);
+  const totalAbsent = evaluations.reduce((sum, e) => sum + e.totalAbsent, 0);
+  const totalNotDone = evaluations.reduce((sum, e) => sum + e.totalNotDone, 0);
 
   const summaryRows = [
-    ['Riepilogo Resoconto', 'Valore'],
-    ['Studenti analizzati', total],
-    ['Studenti in regola', okCount],
-    ['Studenti con carenze', carenzeCount],
+    ['Sintesi Resoconto', 'Valore'],
+    ['Studenti analizzati', totalStudents],
+    ['Totale prove svolte', totalCompleted],
+    ['Totale assenze', totalAbsent],
+    ['Totale prove non svolte', totalNotDone],
     ...CATEGORY_ORDER.map((cat) => [
-      `Studenti carenti in ${CATEGORY_META[cat].pluralLabel}`,
-      evaluations.filter((e) => !e.byCategory[cat].met).length,
+      `${CATEGORY_META[cat].pluralLabel} svolti`,
+      evaluations.reduce((sum, e) => sum + e.byCategory[cat].completedTotal, 0),
     ]),
   ];
   const summarySheet = XLSX.utils.aoa_to_sheet(summaryRows);
@@ -192,5 +205,6 @@ export function exportResocontoToExcel(evaluations: StudentEvaluation[], label =
   XLSX.utils.book_append_sheet(wb, summarySheet, 'Sintesi');
 
   const dateStr = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `registro-prove-${label}-${dateStr}.xlsx`);
+  const safeLabel = label.replace(/[^\w.-]+/g, '_');
+  XLSX.writeFile(wb, `registro-prove-${safeLabel}-${dateStr}.xlsx`);
 }

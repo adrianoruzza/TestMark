@@ -210,7 +210,15 @@ function parseHtmlTablesToGrid(html: string): string[][] {
   return rows;
 }
 
+const MAX_STUDENT_IMPORT_BYTES = 20 * 1024 * 1024; // 20 MB safety cap
+
 export async function parseStudentImportFile(file: File): Promise<RawImportPayload> {
+  if (file.size > MAX_STUDENT_IMPORT_BYTES) {
+    throw new Error(
+      'Il file supera la dimensione massima consentita (20 MB).'
+    );
+  }
+
   const lower = file.name.toLowerCase();
 
   if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {

@@ -18,9 +18,10 @@ interface FileSystemWritableFileStreamLike {
   close: () => Promise<void>;
 }
 
-interface FileSystemFileHandleLike {
+export interface FileSystemFileHandleLike {
   kind: 'file';
   name: string;
+  getFile?: () => Promise<File>;
   createWritable: () => Promise<FileSystemWritableFileStreamLike>;
 }
 
@@ -31,6 +32,9 @@ export interface FileSystemDirectoryHandleLike {
     name: string,
     options?: { create?: boolean }
   ) => Promise<FileSystemFileHandleLike>;
+  values?: () => AsyncIterable<
+    FileSystemFileHandleLike | { kind: string; name: string }
+  >;
   queryPermission?: (
     descriptor?: FileSystemPermissionDescriptorLike
   ) => Promise<'granted' | 'denied' | 'prompt'>;

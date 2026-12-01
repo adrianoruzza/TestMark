@@ -1,11 +1,17 @@
 import { AppDatabase } from '../types';
 import {
   FileSystemDirectoryHandleLike,
+  FileSystemFileHandleLike,
   clearBackupDirectoryHandle,
   readBackupDirectoryHandle,
   writeBackupDirectoryHandle,
 } from './indexedDbStorage';
-import { PersistedUiState } from './storage';
+import {
+  MAX_BACKUP_FILE_BYTES,
+  ParsedBackupFileResult,
+  PersistedUiState,
+  parseBackupFileWithMeta,
+} from './storage';
 
 interface WindowWithDirectoryPicker extends Window {
   showDirectoryPicker?: (options?: {
@@ -40,6 +46,53 @@ export type DiskBackupResult =
       status: 'error';
       message: string;
     };
+
+export type FolderLatestBackupResult =
+  | {
+      status: 'found';
+      parsed: ParsedBackupFileResult;
+      folderName?: string;
+      effectiveTimestampMs: number;
+      timestampSource: 'filename' | 'metadata' | 'file_mtime';
+      scannedCount: number;
+      skippedCount: number;
+    }
+  | {
+      status: 'empty_folder';
+      folderName?: string;
+    }
+  | {
+      status: 'no_valid_backups';
+      folderName?: string;
+      scannedCount: number;
+      skippedCount: number;
+    }
+  | {
+      status: 'cancelled';
+    }
+  | {
+      status: 'fallback_needed';
+      reason: 'unsupported_browser' | 'iframe_restricted';
+    }
+  | {
+      status: 'error';
+      message: string;
+    };
+
+const CANONICAL_BACKUP_REGEX =
+  /^TestMark_Backup_(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})(?: \(\d+\))?\.json$/i;
+const LEGACY_BACKUP_REGEX =
+  /^registro-prove-backup-(\d{4})-(\d{2})-(\d{2})(?: \(\d+\))?\.json$/i;
+const IGNORED_TEMP_EXTENSIONS = [
+  '.tmp',
+  '.temp',
+  '.part',
+  '.crdownload',
+  '.download',
+  '.bak',
+  '.swp',
+];
+const MAX_FOLDER_JSON_CANDIDATES = 250;
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -87,6 +140,331 @@ export function supportsDirectoryPicker(): boolean {
     typeof window !== 'undefined' &&
     typeof (window as WindowWithDirectoryPicker).showDirectoryPicker === 'function'
   );
+}
+
+/**
+ * Returns true if the filename represents a hidden, temporary, partial,
+ * or non-JSON file that must be ignored when scanning a backup folder.
+ */
+export function isIgnoredBackupFolderEntry(fileName: string): boolean {
+  const trimmed = fileName.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('.') || trimmed.startsWith('~$')) return true;
+  const lower = trimmed.toLowerCase();
+  if (IGNORED_TEMP_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+    return true;
+  }
+  return !lower.endsWith('.json');
+}
+
+/**
+ * Extracts a reliable local timestamp (ms since epoch) encoded in a TestMark
+ * backup filename (`TestMark_Backup_AAAA-MM-GG_HH-MM-SS.json` or legacy
+ * `registro-prove-backup-AAAA-MM-GG.json`). Returns null if the filename does
+ * not carry a valid encoded date.
+ */
+export function extractTimestampFromBackupFilename(fileName: string): number | null {
+  const canonical = CANONICAL_BACKUP_REGEX.exec(fileName.trim());
+  if (canonical) {
+    const year = Number(canonical[1]);
+    const month = Number(canonical[2]);
+    const day = Number(canonical[3]);
+    const hour = Number(canonical[4]);
+    const minute = Number(canonical[5]);
+    const second = Number(canonical[6]);
+    if (
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > 31 ||
+      hour > 23 ||
+      minute > 59 ||
+      second > 59
+    ) {
+      return null;
+    }
+    const d = new Date(year, month - 1, day, hour, minute, second, 0);
+    if (
+      d.getFullYear() !== year ||
+      d.getMonth() !== month - 1 ||
+      d.getDate() !== day
+    ) {
+      return null;
+    }
+    return d.getTime();
+  }
+
+  const legacy = LEGACY_BACKUP_REGEX.exec(fileName.trim());
+  if (legacy) {
+    const year = Number(legacy[1]);
+    const month = Number(legacy[2]);
+    const day = Number(legacy[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const d = new Date(year, month - 1, day, 0, 0, 0, 0);
+    if (
+      d.getFullYear() !== year ||
+      d.getMonth() !== month - 1 ||
+      d.getDate() !== day
+    ) {
+      return null;
+    }
+    return d.getTime();
+  }
+
+  return null;
+}
+
+function parseReliableIsoTimestamp(raw: string | undefined): number | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  // Sanity bounds: year 2000 to year 2100
+  if (ms < 946684800000 || ms > 4102444800000) return null;
+  return ms;
+}
+
+/**
+ * Automatically scans a list of files (from `showDirectoryPicker` or a folder
+ * `<input webkitdirectory>` fallback), ignores temporary/corrupted/incompatible
+ * files, and returns the most recent valid TestMark backup.
+ */
+export async function selectLatestBackupFromFiles(
+  files: Iterable<File> | FileList,
+  folderName?: string
+): Promise<FolderLatestBackupResult> {
+  const allFiles = Array.from(files);
+  if (allFiles.length === 0) {
+    return { status: 'empty_folder', folderName };
+  }
+
+  const candidates: {
+    file: File;
+    filenameTimestamp: number | null;
+    preSortScore: number;
+  }[] = [];
+
+  let skippedCount = 0;
+
+  for (const file of allFiles) {
+    // When webkitdirectory is used, ignore files nested inside deeper subdirectories
+    // (webkitRelativePath is "Folder/file.json" for direct children, "Folder/Sub/file.json" for nested)
+    const relPath = (file as File & { webkitRelativePath?: string })
+      .webkitRelativePath;
+    if (relPath) {
+      const depth = relPath.split('/').filter(Boolean).length;
+      if (depth > 2) {
+        skippedCount += 1;
+        continue;
+      }
+    }
+
+    if (
+      isIgnoredBackupFolderEntry(file.name) ||
+      file.size === 0 ||
+      file.size > MAX_BACKUP_FILE_BYTES
+    ) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const filenameTimestamp = extractTimestampFromBackupFilename(file.name);
+    const mtime =
+      typeof file.lastModified === 'number' && Number.isFinite(file.lastModified)
+        ? file.lastModified
+        : 0;
+
+    candidates.push({
+      file,
+      filenameTimestamp,
+      preSortScore: filenameTimestamp ?? mtime,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      status: 'no_valid_backups',
+      folderName,
+      scannedCount: allFiles.length,
+      skippedCount,
+    };
+  }
+
+  // Pre-sort newest candidates first and cap total JSON parses for safety
+  candidates.sort((a, b) => {
+    if (b.preSortScore !== a.preSortScore) {
+      return b.preSortScore - a.preSortScore;
+    }
+    return b.file.name.localeCompare(a.file.name);
+  });
+
+  const bounded = candidates.slice(0, MAX_FOLDER_JSON_CANDIDATES);
+  skippedCount += candidates.length - bounded.length;
+
+  let best: {
+    parsed: ParsedBackupFileResult;
+    effectiveTimestampMs: number;
+    metadataTimestampMs: number;
+    fileMtimeMs: number;
+    timestampSource: 'filename' | 'metadata' | 'file_mtime';
+  } | null = null;
+
+  for (const candidate of bounded) {
+    let parsed: ParsedBackupFileResult;
+    try {
+      parsed = await parseBackupFileWithMeta(candidate.file);
+    } catch {
+      skippedCount += 1;
+      continue;
+    }
+
+    const metadataMs =
+      parseReliableIsoTimestamp(parsed.exportedAt) ??
+      parseReliableIsoTimestamp(parsed.db.updatedAt);
+    const fileMtimeMs =
+      typeof candidate.file.lastModified === 'number' &&
+      Number.isFinite(candidate.file.lastModified)
+        ? candidate.file.lastModified
+        : 0;
+
+    let effectiveTimestampMs: number;
+    let timestampSource: 'filename' | 'metadata' | 'file_mtime';
+
+    if (candidate.filenameTimestamp !== null) {
+      effectiveTimestampMs = candidate.filenameTimestamp;
+      timestampSource = 'filename';
+    } else if (metadataMs !== null) {
+      effectiveTimestampMs = metadataMs;
+      timestampSource = 'metadata';
+    } else {
+      effectiveTimestampMs = fileMtimeMs;
+      timestampSource = 'file_mtime';
+    }
+
+    const isBetter =
+      best === null ||
+      effectiveTimestampMs > best.effectiveTimestampMs ||
+      (effectiveTimestampMs === best.effectiveTimestampMs &&
+        (metadataMs ?? 0) > best.metadataTimestampMs) ||
+      (effectiveTimestampMs === best.effectiveTimestampMs &&
+        (metadataMs ?? 0) === best.metadataTimestampMs &&
+        fileMtimeMs > best.fileMtimeMs) ||
+      (effectiveTimestampMs === best.effectiveTimestampMs &&
+        (metadataMs ?? 0) === best.metadataTimestampMs &&
+        fileMtimeMs === best.fileMtimeMs &&
+        parsed.fileName.localeCompare(best.parsed.fileName) > 0);
+
+    if (isBetter) {
+      best = {
+        parsed,
+        effectiveTimestampMs,
+        metadataTimestampMs: metadataMs ?? 0,
+        fileMtimeMs,
+        timestampSource,
+      };
+    }
+  }
+
+  if (!best) {
+    return {
+      status: 'no_valid_backups',
+      folderName,
+      scannedCount: allFiles.length,
+      skippedCount,
+    };
+  }
+
+  return {
+    status: 'found',
+    parsed: best.parsed,
+    folderName,
+    effectiveTimestampMs: best.effectiveTimestampMs,
+    timestampSource: best.timestampSource,
+    scannedCount: allFiles.length,
+    skippedCount,
+  };
+}
+
+/**
+ * Opens the device's native folder picker (`showDirectoryPicker`) in read-only mode,
+ * scans the selected folder, and automatically identifies the most recent valid
+ * TestMark backup without asking the user to pick an individual file.
+ */
+export async function pickLatestBackupFromFolder(): Promise<FolderLatestBackupResult> {
+  if (!supportsDirectoryPicker()) {
+    return { status: 'fallback_needed', reason: 'unsupported_browser' };
+  }
+
+  const picker = (window as WindowWithDirectoryPicker).showDirectoryPicker!;
+  let dirHandle: FileSystemDirectoryHandleLike;
+  try {
+    dirHandle = await picker({
+      id: 'testmark-backups',
+      mode: 'read',
+    });
+  } catch (err) {
+    const name = getErrorName(err);
+    if (name === 'AbortError') {
+      return { status: 'cancelled' };
+    }
+    if (name === 'SecurityError') {
+      return { status: 'fallback_needed', reason: 'iframe_restricted' };
+    }
+    return {
+      status: 'error',
+      message: `Impossibile aprire la cartella selezionata: ${getErrorMessage(err)}`,
+    };
+  }
+
+  if (typeof dirHandle.values !== 'function') {
+    return { status: 'fallback_needed', reason: 'unsupported_browser' };
+  }
+
+  const files: File[] = [];
+  let totalEntries = 0;
+
+  try {
+    for await (const entry of dirHandle.values()) {
+      if (entry.kind !== 'file') continue;
+      totalEntries += 1;
+      const fileEntry = entry as FileSystemFileHandleLike;
+      if (isIgnoredBackupFolderEntry(fileEntry.name)) continue;
+      if (typeof fileEntry.getFile !== 'function') continue;
+      try {
+        const file = await fileEntry.getFile();
+        files.push(file);
+      } catch {
+        // Ignore unreadable/locked files inside the folder
+      }
+    }
+  } catch (err) {
+    return {
+      status: 'error',
+      message: `Errore durante la lettura della cartella "${dirHandle.name}": ${getErrorMessage(err)}`,
+    };
+  }
+
+  if (totalEntries === 0) {
+    return { status: 'empty_folder', folderName: dirHandle.name };
+  }
+
+  const result = await selectLatestBackupFromFiles(files, dirHandle.name);
+  if (result.status === 'empty_folder') {
+    return {
+      status: 'no_valid_backups',
+      folderName: dirHandle.name,
+      scannedCount: totalEntries,
+      skippedCount: totalEntries,
+    };
+  }
+  if (result.status === 'no_valid_backups' || result.status === 'found') {
+    const extraSkipped = Math.max(0, totalEntries - files.length);
+    return {
+      ...result,
+      scannedCount: totalEntries,
+      skippedCount: result.skippedCount + extraSkipped,
+    };
+  }
+  return result;
 }
 
 function triggerClassicDownload(jsonContent: string, fileName: string): void {
@@ -247,7 +625,11 @@ export async function saveBackupToDisk(
       }
     } catch (err) {
       const name = getErrorName(err);
-      if (name === 'NotFoundError' || name === 'NotAllowedError' || name === 'InvalidStateError') {
+      if (
+        name === 'NotFoundError' ||
+        name === 'NotAllowedError' ||
+        name === 'InvalidStateError'
+      ) {
         await clearBackupDirectoryHandle().catch(() => {});
         return {
           status: 'permission_or_folder_error',
@@ -275,7 +657,9 @@ export async function saveBackupToDisk(
     const name = getErrorName(err);
     if (
       !pickedNow &&
-      (name === 'NotFoundError' || name === 'NotAllowedError' || name === 'InvalidStateError')
+      (name === 'NotFoundError' ||
+        name === 'NotAllowedError' ||
+        name === 'InvalidStateError')
     ) {
       await clearBackupDirectoryHandle().catch(() => {});
       return {
@@ -290,4 +674,3 @@ export async function saveBackupToDisk(
     };
   }
 }
-

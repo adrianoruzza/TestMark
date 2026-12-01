@@ -1,11 +1,15 @@
 import { createSeedDatabase } from '../data/seedData';
 import {
+  Activity,
   ActivityCategory,
   AppDatabase,
   AppView,
+  ArchivedActivityEntry,
   CATEGORY_ORDER,
-  DEFAULT_MINIMUMS,
+  CompletionStatus,
+  RecordedStatus,
   SchoolClass,
+  Student,
 } from '../types';
 import { sortClassesAlphabetically } from './calculations';
 import {
@@ -19,22 +23,50 @@ import {
 const STORAGE_KEY = 'registro_prove_app_db_v1';
 const UI_STATE_STORAGE_KEY = 'testmark_ui_state_v1';
 
+export const MAX_BACKUP_FILE_BYTES = 15 * 1024 * 1024; // 15 MB safety cap
+
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const VALID_COMPLETION_STATUSES = new Set<CompletionStatus>([
+  'SVOLTO',
+  'ASSENTE',
+  'NON_SVOLTO',
+  'PENDENTE',
+]);
+
+const VALID_RECORDED_STATUSES = new Set<RecordedStatus>([
+  'SVOLTO',
+  'ASSENTE',
+  'NON_SVOLTO',
+]);
+
 export interface PersistedUiState {
   view: AppView;
   searchQuery: string;
   categoryFilter: ActivityCategory | 'ALL';
-  requirementFilter: 'ALL' | 'OK' | 'CARENZA';
 }
 
 export const DEFAULT_UI_STATE: PersistedUiState = {
   view: 'registro',
   searchQuery: '',
   categoryFilter: 'ALL',
-  requirementFilter: 'ALL',
 };
 
+/**
+ * Safely parses JSON while stripping prototype-pollution keys (`__proto__`,
+ * `constructor`, `prototype`) at every nesting level.
+ */
+export function safeJsonParse(text: string): unknown {
+  return JSON.parse(text, (key, value) => {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+      return undefined;
+    }
+    return value;
+  });
+}
+
 function sanitizeUiState(raw: unknown): PersistedUiState {
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_UI_STATE };
   }
 
@@ -47,7 +79,9 @@ function sanitizeUiState(raw: unknown): PersistedUiState {
       : DEFAULT_UI_STATE.view;
 
   const searchQuery =
-    typeof candidate.searchQuery === 'string' ? candidate.searchQuery : '';
+    typeof candidate.searchQuery === 'string'
+      ? candidate.searchQuery.slice(0, 200)
+      : '';
 
   const categoryFilter: ActivityCategory | 'ALL' =
     candidate.categoryFilter === 'ALL' ||
@@ -56,71 +90,167 @@ function sanitizeUiState(raw: unknown): PersistedUiState {
       ? (candidate.categoryFilter as ActivityCategory | 'ALL')
       : 'ALL';
 
-  const requirementFilter: 'ALL' | 'OK' | 'CARENZA' =
-    candidate.requirementFilter === 'ALL' ||
-    candidate.requirementFilter === 'OK' ||
-    candidate.requirementFilter === 'CARENZA'
-      ? candidate.requirementFilter
-      : 'ALL';
-
   return {
     view,
     searchQuery,
     categoryFilter,
-    requirementFilter,
   };
 }
 
-function sanitizeClass(raw: Partial<SchoolClass>): SchoolClass | null {
-  if (!raw || typeof raw.id !== 'string' || typeof raw.name !== 'string') {
+function sanitizeRecords(rawRecords: unknown): Record<string, CompletionStatus> {
+  const clean: Record<string, CompletionStatus> = {};
+  if (!rawRecords || typeof rawRecords !== 'object' || Array.isArray(rawRecords)) {
+    return clean;
+  }
+
+  for (const [key, value] of Object.entries(rawRecords as Record<string, unknown>)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key) || !key) continue;
+    if (
+      typeof value === 'string' &&
+      VALID_COMPLETION_STATUSES.has(value as CompletionStatus)
+    ) {
+      clean[key] = value as CompletionStatus;
+    }
+  }
+  return clean;
+}
+
+function sanitizeArchivedHistory(rawHistory: unknown): ArchivedActivityEntry[] {
+  if (!Array.isArray(rawHistory)) return [];
+  const result: ArchivedActivityEntry[] = [];
+
+  for (const item of rawHistory) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (
+      typeof entry.id !== 'string' ||
+      !entry.id.trim() ||
+      typeof entry.sourceClassName !== 'string' ||
+      typeof entry.activityId !== 'string' ||
+      typeof entry.activityTitle !== 'string' ||
+      typeof entry.category !== 'string' ||
+      !CATEGORY_ORDER.includes(entry.category as ActivityCategory) ||
+      typeof entry.status !== 'string' ||
+      !VALID_RECORDED_STATUSES.has(entry.status as RecordedStatus)
+    ) {
+      continue;
+    }
+
+    result.push({
+      id: entry.id,
+      sourceClassName: entry.sourceClassName,
+      activityId: entry.activityId,
+      activityTitle: entry.activityTitle,
+      category: entry.category as ActivityCategory,
+      date: typeof entry.date === 'string' ? entry.date : '',
+      status: entry.status as RecordedStatus,
+      notes: typeof entry.notes === 'string' ? entry.notes : undefined,
+      archivedAt:
+        typeof entry.archivedAt === 'string'
+          ? entry.archivedAt
+          : new Date().toISOString(),
+    });
+  }
+
+  return result;
+}
+
+function sanitizeActivities(rawActivities: unknown): Activity[] {
+  if (!Array.isArray(rawActivities)) return [];
+  const result: Activity[] = [];
+
+  for (const item of rawActivities) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const act = item as Record<string, unknown>;
+    if (
+      typeof act.id !== 'string' ||
+      !act.id.trim() ||
+      typeof act.title !== 'string' ||
+      typeof act.category !== 'string' ||
+      !CATEGORY_ORDER.includes(act.category as ActivityCategory)
+    ) {
+      continue;
+    }
+
+    result.push({
+      id: act.id,
+      title: act.title,
+      category: act.category as ActivityCategory,
+      date: typeof act.date === 'string' ? act.date : '',
+      notes: typeof act.notes === 'string' ? act.notes : undefined,
+      createdAt:
+        typeof act.createdAt === 'string'
+          ? act.createdAt
+          : new Date().toISOString(),
+    });
+  }
+
+  return result;
+}
+
+function sanitizeStudents(rawStudents: unknown): Student[] {
+  if (!Array.isArray(rawStudents)) return [];
+  const result: Student[] = [];
+
+  for (const item of rawStudents) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const stu = item as Record<string, unknown>;
+    if (
+      typeof stu.id !== 'string' ||
+      !stu.id.trim() ||
+      (typeof stu.lastName !== 'string' && typeof stu.firstName !== 'string')
+    ) {
+      continue;
+    }
+
+    result.push({
+      id: stu.id,
+      lastName: typeof stu.lastName === 'string' ? stu.lastName : '',
+      firstName: typeof stu.firstName === 'string' ? stu.firstName : '',
+      notes: typeof stu.notes === 'string' ? stu.notes : undefined,
+      records: sanitizeRecords(stu.records),
+      archivedHistory: sanitizeArchivedHistory(stu.archivedHistory),
+      createdAt:
+        typeof stu.createdAt === 'string'
+          ? stu.createdAt
+          : new Date().toISOString(),
+    });
+  }
+
+  return result;
+}
+
+function sanitizeClass(raw: unknown): SchoolClass | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const cls = raw as Record<string, unknown>;
+  if (typeof cls.id !== 'string' || !cls.id.trim() || typeof cls.name !== 'string') {
     return null;
   }
 
+  // Note: legacy `minimums` fields in older stored databases or backups are
+  // intentionally ignored here so existing user archives remain 100% compatible.
   return {
-    id: raw.id,
-    name: raw.name.trim() || 'Classe senza nome',
+    id: cls.id,
+    name: cls.name.trim() || 'Classe senza nome',
     schoolYear:
-      typeof raw.schoolYear === 'string' && raw.schoolYear.trim()
-        ? raw.schoolYear.trim()
+      typeof cls.schoolYear === 'string' && cls.schoolYear.trim()
+        ? cls.schoolYear.trim()
         : '2026/2027',
-    minimums: {
-      COMPITO_GRAFICO: Math.max(
-        0,
-        Number(raw.minimums?.COMPITO_GRAFICO ?? DEFAULT_MINIMUMS.COMPITO_GRAFICO)
-      ),
-      INTERROGAZIONE_ORALE: Math.max(
-        0,
-        Number(
-          raw.minimums?.INTERROGAZIONE_ORALE ??
-            DEFAULT_MINIMUMS.INTERROGAZIONE_ORALE
-        )
-      ),
-      CONSEGNA_PRATICO: Math.max(
-        0,
-        Number(raw.minimums?.CONSEGNA_PRATICO ?? DEFAULT_MINIMUMS.CONSEGNA_PRATICO)
-      ),
-    },
     includeArchivedInCount:
-      typeof raw.includeArchivedInCount === 'boolean'
-        ? raw.includeArchivedInCount
+      typeof cls.includeArchivedInCount === 'boolean'
+        ? cls.includeArchivedInCount
         : true,
-    activities: Array.isArray(raw.activities) ? raw.activities : [],
-    students: Array.isArray(raw.students)
-      ? raw.students.map((s) => ({
-          ...s,
-          records: s.records && typeof s.records === 'object' ? s.records : {},
-          archivedHistory: Array.isArray(s.archivedHistory)
-            ? s.archivedHistory
-            : [],
-        }))
-      : [],
+    activities: sanitizeActivities(cls.activities),
+    students: sanitizeStudents(cls.students),
     createdAt:
-      typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+      typeof cls.createdAt === 'string' ? cls.createdAt : new Date().toISOString(),
   };
 }
 
 export function validateDatabase(raw: unknown): AppDatabase | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const candidate = raw as Partial<AppDatabase>;
   if (!Array.isArray(candidate.classes)) return null;
 
@@ -157,7 +287,7 @@ function readLocalStorageMirrorSnapshot(): LocalStorageMirrorSnapshot | null {
     if (typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    const parsed = safeJsonParse(raw) as Record<string, unknown> | null;
     const validated = validateDatabase(parsed);
     if (!validated) return null;
     const rawRev = parsed?._revision;
@@ -211,7 +341,7 @@ export function readUiStateFromLocalStorage(): PersistedUiState {
     }
     const raw = window.localStorage.getItem(UI_STATE_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_UI_STATE };
-    return sanitizeUiState(JSON.parse(raw));
+    return sanitizeUiState(safeJsonParse(raw));
   } catch {
     return { ...DEFAULT_UI_STATE };
   }
@@ -427,6 +557,13 @@ function validateStrictBackupPayload(raw: unknown): ParsedBackupFileResult | nul
     );
   }
 
+  if (
+    candidate.application !== undefined &&
+    candidate.application !== 'TestMark'
+  ) {
+    return null;
+  }
+
   if (!Array.isArray(candidate.classes)) return null;
 
   // Reject unrelated empty JSON objects that happen to have { classes: [] }
@@ -461,6 +598,7 @@ function validateStrictBackupPayload(raw: unknown): ParsedBackupFileResult | nul
         const act = actRaw as Record<string, unknown>;
         if (
           typeof act.id !== 'string' ||
+          !act.id.trim() ||
           typeof act.title !== 'string' ||
           typeof act.category !== 'string' ||
           !CATEGORY_ORDER.includes(act.category as ActivityCategory)
@@ -478,9 +616,52 @@ function validateStrictBackupPayload(raw: unknown): ParsedBackupFileResult | nul
         const stu = stuRaw as Record<string, unknown>;
         if (
           typeof stu.id !== 'string' ||
+          !stu.id.trim() ||
           (typeof stu.lastName !== 'string' && typeof stu.firstName !== 'string')
         ) {
           return null;
+        }
+        if (stu.records !== undefined) {
+          if (
+            !stu.records ||
+            typeof stu.records !== 'object' ||
+            Array.isArray(stu.records)
+          ) {
+            return null;
+          }
+          for (const [recKey, recVal] of Object.entries(
+            stu.records as Record<string, unknown>
+          )) {
+            if (FORBIDDEN_OBJECT_KEYS.has(recKey)) return null;
+            if (
+              typeof recVal !== 'string' ||
+              !VALID_COMPLETION_STATUSES.has(recVal as CompletionStatus)
+            ) {
+              return null;
+            }
+          }
+        }
+        if (stu.archivedHistory !== undefined) {
+          if (!Array.isArray(stu.archivedHistory)) return null;
+          for (const histRaw of stu.archivedHistory) {
+            if (!histRaw || typeof histRaw !== 'object' || Array.isArray(histRaw)) {
+              return null;
+            }
+            const hist = histRaw as Record<string, unknown>;
+            if (
+              typeof hist.id !== 'string' ||
+              !hist.id.trim() ||
+              typeof hist.sourceClassName !== 'string' ||
+              typeof hist.activityId !== 'string' ||
+              typeof hist.activityTitle !== 'string' ||
+              typeof hist.category !== 'string' ||
+              !CATEGORY_ORDER.includes(hist.category as ActivityCategory) ||
+              typeof hist.status !== 'string' ||
+              !VALID_RECORDED_STATUSES.has(hist.status as RecordedStatus)
+            ) {
+              return null;
+            }
+          }
         }
       }
     }
@@ -510,6 +691,12 @@ export async function parseBackupFileWithMeta(
     );
   }
 
+  if (file.size > MAX_BACKUP_FILE_BYTES) {
+    throw new Error(
+      'Il file di backup supera la dimensione massima consentita (15 MB).'
+    );
+  }
+
   const text = await file.text();
   if (!text.trim()) {
     throw new Error('Il file selezionato è vuoto.');
@@ -517,7 +704,7 @@ export async function parseBackupFileWithMeta(
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = safeJsonParse(text);
   } catch {
     throw new Error(
       'Il file selezionato non è un file JSON valido oppure è danneggiato.'

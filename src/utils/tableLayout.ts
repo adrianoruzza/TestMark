@@ -8,12 +8,6 @@ export const ACTIVITY_COL_WIDTH: Record<TableViewportTier, number> = {
   desktop: 120,
 };
 
-export const SUMMARY_COL_WIDTH: Record<TableViewportTier, number> = {
-  compact: 132,
-  tablet: 152,
-  desktop: 152,
-};
-
 export const EMPTY_ACTIVITIES_COL_WIDTH = 220;
 
 const STUDENT_COL_BOUNDS: Record<TableViewportTier, { min: number; max: number }> = {
@@ -110,7 +104,6 @@ export function computeStableStudentColumnWidth(
 export interface RegisterColumnLayout {
   studentColWidth: number;
   activityColWidth: number;
-  summaryColWidth: number;
   totalTableWidth: number;
 }
 
@@ -121,7 +114,6 @@ export function computeRegisterColumnLayout(
 ): RegisterColumnLayout {
   const studentColWidth = computeStableStudentColumnWidth(students, tier);
   const activityColWidth = ACTIVITY_COL_WIDTH[tier];
-  const summaryColWidth = SUMMARY_COL_WIDTH[tier];
   const middleWidth =
     visibleActivityCount > 0
       ? visibleActivityCount * activityColWidth
@@ -130,7 +122,6 @@ export function computeRegisterColumnLayout(
   return {
     studentColWidth,
     activityColWidth,
-    summaryColWidth,
-    totalTableWidth: studentColWidth + middleWidth + summaryColWidth,
+    totalTableWidth: studentColWidth + middleWidth,
   };
 }

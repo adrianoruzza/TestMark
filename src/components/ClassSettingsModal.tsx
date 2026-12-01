@@ -1,13 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Minus, Plus, Trash2, X } from 'lucide-react';
-import {
-  ActivityCategory,
-  CATEGORY_META,
-  CATEGORY_ORDER,
-  CategoryMinimums,
-  DEFAULT_MINIMUMS,
-  SchoolClass,
-} from '../types';
+import { Trash2, X } from 'lucide-react';
+import { SchoolClass } from '../types';
 
 interface ClassSettingsModalProps {
   open: boolean;
@@ -17,7 +10,6 @@ interface ClassSettingsModalProps {
   onSave: (payload: {
     name: string;
     schoolYear: string;
-    minimums: CategoryMinimums;
     includeArchivedInCount: boolean;
   }) => void;
   onRequestDelete?: (schoolClass: SchoolClass) => void;
@@ -35,7 +27,6 @@ export const ClassSettingsModal: React.FC<ClassSettingsModalProps> = ({
 }) => {
   const [name, setName] = useState('');
   const [schoolYear, setSchoolYear] = useState('2026/2027');
-  const [minimums, setMinimums] = useState<CategoryMinimums>({ ...DEFAULT_MINIMUMS });
   const [includeArchivedInCount, setIncludeArchivedInCount] = useState(true);
   const [error, setError] = useState('');
 
@@ -44,12 +35,10 @@ export const ClassSettingsModal: React.FC<ClassSettingsModalProps> = ({
     if (mode === 'edit' && schoolClass) {
       setName(schoolClass.name);
       setSchoolYear(schoolClass.schoolYear || '2026/2027');
-      setMinimums({ ...schoolClass.minimums });
       setIncludeArchivedInCount(schoolClass.includeArchivedInCount ?? true);
     } else {
       setName('');
       setSchoolYear('2026/2027');
-      setMinimums({ ...DEFAULT_MINIMUMS });
       setIncludeArchivedInCount(true);
     }
     setError('');
@@ -65,11 +54,6 @@ export const ClassSettingsModal: React.FC<ClassSettingsModalProps> = ({
   }, [open, onClose]);
 
   if (!open) return null;
-
-  const updateMinimum = (cat: ActivityCategory, value: number) => {
-    const safeVal = Math.max(0, Math.min(50, Math.floor(value) || 0));
-    setMinimums((prev) => ({ ...prev, [cat]: safeVal }));
-  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,7 +78,6 @@ export const ClassSettingsModal: React.FC<ClassSettingsModalProps> = ({
     onSave({
       name: trimmed,
       schoolYear: schoolYear.trim() || '2026/2027',
-      minimums,
       includeArchivedInCount,
     });
   };
@@ -118,7 +101,7 @@ export const ClassSettingsModal: React.FC<ClassSettingsModalProps> = ({
                 : `Impostazioni classe ${schoolClass?.name}`}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Definisci il numero minimo di prove svolte richieste per ciascuna categoria
+              Configura nome, anno scolastico e conteggio dello storico trasferimenti
             </p>
           </div>
           <button
@@ -179,74 +162,6 @@ export const ClassSettingsModal: React.FC<ClassSettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="border-t border-slate-100 pt-4">
-              <div className="mb-3">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Numero minimo di prove richieste
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Uno studente risulta in regola (verde) solo quando raggiunge il minimo in tutte e tre le categorie.
-                </p>
-              </div>
-
-              <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/40">
-                {CATEGORY_ORDER.map((cat) => {
-                  const meta = CATEGORY_META[cat];
-                  const val = minimums[cat];
-                  return (
-                    <div
-                      key={cat}
-                      className="flex items-center justify-between gap-4 px-4 py-3"
-                    >
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`h-2.5 w-2.5 shrink-0 rounded-sm ${meta.accentBar}`}
-                        />
-                        <div>
-                          <div className="text-sm font-medium text-slate-900">
-                            {meta.pluralLabel}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            Minimo prove svolte valide
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => updateMinimum(cat, val - 1)}
-                          className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-100"
-                          aria-label={`Riduci minimo ${meta.pluralLabel}`}
-                        >
-                          <Minus className="h-3.5 w-3.5" />
-                        </button>
-                        <input
-                          type="number"
-                          min={0}
-                          max={50}
-                          value={val}
-                          onChange={(e) =>
-                            updateMinimum(cat, parseInt(e.target.value, 10))
-                          }
-                          aria-label={`Minimo ${meta.pluralLabel}`}
-                          className="h-8 w-14 rounded-md border border-slate-300 bg-white text-center font-mono text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => updateMinimum(cat, val + 1)}
-                          className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-100"
-                          aria-label={`Aumenta minimo ${meta.pluralLabel}`}
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
             <label className="flex items-start gap-3 rounded-lg border border-slate-200 bg-white px-3.5 py-3 cursor-pointer">
               <input
                 type="checkbox"
@@ -259,7 +174,7 @@ export const ClassSettingsModal: React.FC<ClassSettingsModalProps> = ({
                   Conteggia le prove svolte dallo storico trasferimenti
                 </span>
                 <span className="block text-xs text-slate-500">
-                  Se uno studente è stato spostato o copiato da un&apos;altra classe, le sue prove già svolte contribuiscono ai minimi di questa classe.
+                  Se uno studente è stato spostato o copiato da un&apos;altra classe, le sue prove già svolte vengono incluse nei conteggi del resoconto e della scheda studente.
                 </span>
               </div>
             </label>

@@ -1,6 +1,6 @@
 # TestMark — Registro Prove e Monitoraggio Attività Studenti
 
-Applicazione web per docenti ottimizzata per **tablet** e desktop, progettata per registrare rapidamente lo svolgimento di **compiti grafici**, **interrogazioni orali** e **consegne pratiche**, verificare i requisiti minimi per categoria e monitorare le carenze in tempo reale.
+Applicazione web per docenti ottimizzata per **tablet** e desktop, progettata per registrare rapidamente lo svolgimento di **compiti grafici**, **interrogazioni orali** e **consegne pratiche**, monitorare assenze e prove non svolte e gestire gli elenchi delle classi completamente in locale.
 
 - **URL di pubblicazione (GitHub Pages):** https://adrianoruzza.github.io/TestMark/
 - **Repository GitHub:** https://github.com/adrianoruzza/TestMark
@@ -8,14 +8,15 @@ Applicazione web per docenti ottimizzata per **tablet** e desktop, progettata pe
 
 ## Funzionalità principali
 
-- Gestione per classi indipendenti con selettore rapido e intestazioni fisse.
+- Gestione per classi indipendenti con selettore rapido, ordinamento alfabetico automatico, rinomina in linea e intestazioni fisse.
 - Registrazione rapida in cella (**Svolto**, **Assente**, **Non svolto**, **Non registrato**) con tocco/clic, menu rapido diretto (`▾` o tasto destro) e scorciatoie (`S`, `A`, `N`, `Canc`).
+- Zoom continuo dell'area di lavoro con gesture pinch-to-zoom, slider, controlli +/- e ripristino esatto al 100%.
 - **UNDO / REDO** completo su tutte le modifiche ai dati (pulsanti nella barra superiore + `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`).
-- Configurazione dei requisiti minimi per categoria e controllo automatico dello stato di ogni studente.
+- Salvataggio automatico permanente in **IndexedDB** con indicatore cromatico sull'icona floppy (grigio chiaro a salvataggio completato, grigio scuro durante modifiche in corso o in caso di errore).
+- Backup rapido su disco (`.json`) e **caricamento automatico del backup più recente da cartella** con controllo rigoroso di integrità e conferma preventiva.
 - Inserimento manuale e importazione elenchi studenti da **Excel (`.xlsx`)**, **Word (`.docx`)** e **Testo (`.txt`)** con anteprima modificabile e filtro duplicati.
 - Spostamento e copia di studenti tra classi con conservazione dello storico.
-- **Resoconto** automatico delle carenze filtrabile, stampabile ed esportabile in Excel.
-- Salvataggio automatico in `localStorage`, esportazione **Excel (`.xlsx`)** e **backup/ripristino completo (`.json`)**.
+- **Resoconto** filtrabile delle prove svolte, assenze e non svolte, stampabile ed esportabile in **Excel (`.xlsx`)**.
 
 ## Installazione e avvio locale
 
@@ -35,7 +36,7 @@ Comandi disponibili:
 
 ## Configurazione GitHub Pages (`/TestMark/`) e PWA
 
-Il progetto è già predisposto per il deploy all'indirizzo esatto `https://adrianoruzza.github.io/TestMark/` e per l'installazione come **Progressive Web App (PWA)**:
+Il progetto è predisposto per il deploy all'indirizzo esatto `https://adrianoruzza.github.io/TestMark/` e per l'installazione come **Progressive Web App (PWA)**:
 
 - `vite.config.ts` imposta automaticamente `base: '/TestMark/'` in build/preview, genera `dist/manifest.webmanifest` (`start_url: '/TestMark/'`, `scope: '/TestMark/'`, `display: 'standalone'`), genera il Service Worker Workbox (`dist/sw.js`) con pulizia automatica delle cache obsolete e copia `dist/index.html` in `dist/404.html` per evitare errori 404.
 - `public/` contiene `.nojekyll`, `favicon.ico`, `testmark-favicon-32-v3.png` (32×32), `testmark-apple-touch-icon-v3.png` (180×180), `testmark-icon-192-v3.png`, `testmark-icon-512-v3.png` e `testmark-icon-maskable-512-v3.png` (con safe-zone per Android).
@@ -47,7 +48,7 @@ Il progetto è già predisposto per il deploy all'indirizzo esatto `https://adri
 2. Dal terminale nella cartella del progetto esegui:
    ```bash
    git add .
-   git commit -m "Predisposizione TestMark per GitHub Pages e PWA"
+   git commit -m "Aggiornamento TestMark per GitHub Pages e PWA"
    git branch -M main
    git remote add origin https://github.com/adrianoruzza/TestMark.git
    git push -u origin main
@@ -68,12 +69,13 @@ Apri **https://adrianoruzza.github.io/TestMark/** dal browser del dispositivo:
 
 ### Funzionamento offline e aggiornamenti
 - Dopo la prima apertura online, TestMark funziona anche **offline** (registrazione prove, UNDO/REDO, resoconto, import/export Excel e backup JSON) grazie al precaching Workbox degli asset statici.
-- Quando viene pubblicata una nuova versione su GitHub Pages, l'app mostra un avviso discreto in basso a sinistra (**"Nuova versione disponibile — Aggiorna"**): l'aggiornamento ricarica solo il codice applicativo lasciando **intatti tutti i dati salvati in `localStorage`**.
+- Quando viene pubblicata una nuova versione su GitHub Pages, l'app mostra un avviso discreto in basso a sinistra (**"Nuova versione disponibile — Aggiorna"**): l'aggiornamento ricarica solo il codice applicativo lasciando **intatti tutti i dati salvati in IndexedDB**.
 
 ## Privacy e sicurezza dei dati
 
 - **Architettura 100% locale e indipendente:** TestMark non utilizza Google Drive, OAuth 2.0, servizi cloud esterni, backend né chiavi API.
 - **Nessuna credenziale o segreto** è presente nel repository o nei file generati in `dist/` (il workflow GitHub Actions blocca automaticamente il deploy se rileva chiavi, token, source map o riferimenti OAuth/Drive).
-- Tutti i dati degli studenti e le impostazioni delle classi vengono salvati esclusivamente in locale nel browser (`localStorage`, mai nella cache del Service Worker e mai inviati a server esterni).
+- Tutti i dati degli studenti e delle classi vengono salvati esclusivamente in locale nel browser (**IndexedDB** come archivio principale, copia di sicurezza sincronizzata e preferenze interfaccia in `localStorage`, mai nella cache del Service Worker e mai inviati a server esterni).
+- L'importazione dei backup `.json` applica limiti di dimensione (15 MB), validazione rigorosa della struttura e protezione contro chiavi oggetto malevole; l'esportazione Excel neutralizza automaticamente eventuali formule pericolose nelle celle testuali.
 - Il file `.gitignore` esclude automaticamente file `.env*`, file di configurazione/credenziali (`firebase-*.json`, `google-services.json`, `*service-account*.json`, `*client_secret*.json`, `oauth*.json`, `*.pem`, `*.key`), cartelle temporanee e file di elenchi/backup degli studenti (`*.xlsx`, `*.xls`, `*.docx`, `*.csv`, `registro-prove-backup-*.json`, `studenti*.txt`, `backups/`, `exports/`).
-- Esegui periodicamente un **Backup completo (`.json`)** o un’esportazione **Excel (`.xlsx`)** dalla sezione *Classi e Backup* per conservare una copia personale dei tuoi archivi o trasferirli tra dispositivi diversi.
+- Esegui periodicamente un **Backup completo (`.json`)** o un’esportazione **Excel (`.xlsx`)** per conservare una copia personale dei tuoi archivi o trasferirli tra dispositivi diversi.

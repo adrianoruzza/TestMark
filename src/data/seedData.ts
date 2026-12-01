@@ -12,11 +12,6 @@ export function createSeedDatabase(): AppDatabase {
         id: 'cls_2b',
         name: '2B',
         schoolYear: '2026/2027',
-        minimums: {
-          COMPITO_GRAFICO: 3,
-          INTERROGAZIONE_ORALE: 2,
-          CONSEGNA_PRATICO: 2,
-        },
         includeArchivedInCount: true,
         createdAt: now,
         activities: [
@@ -212,11 +207,6 @@ export function createSeedDatabase(): AppDatabase {
         id: 'cls_3a',
         name: '3A',
         schoolYear: '2026/2027',
-        minimums: {
-          COMPITO_GRAFICO: 2,
-          INTERROGAZIONE_ORALE: 2,
-          CONSEGNA_PRATICO: 2,
-        },
         includeArchivedInCount: true,
         createdAt: now,
         activities: [

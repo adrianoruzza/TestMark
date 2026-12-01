@@ -61,6 +61,7 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
   const [hasEmergencyFallback, setHasEmergencyFallback] = useState(false);
 
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -76,6 +77,7 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
   // Guard: NEVER write to IndexedDB or localStorage until hydration succeeds
   const isHydratedRef = useRef(false);
   const revisionRef = useRef(0);
+  const lastCommittedRevisionRef = useRef(0);
   const pendingWritesRef = useRef(0);
   const hasUnsavedChangesRef = useRef(false);
   const tabIdRef = useRef(
@@ -92,6 +94,7 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
     if (!isHydratedRef.current) return;
 
     hasUnsavedChangesRef.current = true;
+    setHasUnsavedChanges(true);
     pendingWritesRef.current += 1;
     setSaveStatus('saving');
     setSaveError(null);
@@ -99,10 +102,18 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
     void persistDatabaseImmediately(nextDb, nextRevision)
       .then((committed) => {
         pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+        lastCommittedRevisionRef.current = Math.max(
+          lastCommittedRevisionRef.current,
+          committed.revision
+        );
         revisionRef.current = Math.max(revisionRef.current, committed.revision);
 
-        if (pendingWritesRef.current === 0) {
+        if (
+          pendingWritesRef.current === 0 &&
+          lastCommittedRevisionRef.current >= revisionRef.current
+        ) {
           hasUnsavedChangesRef.current = false;
+          setHasUnsavedChanges(false);
           setSaveStatus('saved');
           setLastSavedAt(committed.savedAt);
           setSaveError(null);
@@ -121,6 +132,7 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
       .catch((err) => {
         pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
         hasUnsavedChangesRef.current = true;
+        setHasUnsavedChanges(true);
         const msg =
           err instanceof Error
             ? err.message
@@ -149,6 +161,7 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
   const runLoad = useCallback(async () => {
     isHydratedRef.current = false;
     hasUnsavedChangesRef.current = false;
+    setHasUnsavedChanges(false);
     pendingWritesRef.current = 0;
     setStatus('loading');
     setLoadError(null);
@@ -162,9 +175,11 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
         future: [],
       };
       revisionRef.current = result.revision;
+      lastCommittedRevisionRef.current = result.revision;
       stateRef.current = loadedState;
       setState(loadedState);
       setLastSavedAt(result.db.updatedAt || new Date().toISOString());
+      setHasUnsavedChanges(false);
       setSaveStatus('saved');
       setSaveError(null);
       isHydratedRef.current = true;
@@ -222,6 +237,7 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
             return;
           }
           revisionRef.current = latest.revision;
+          lastCommittedRevisionRef.current = latest.revision;
           const syncedState: UndoableState = {
             db: latest.db,
             past: [],
@@ -230,6 +246,7 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
           stateRef.current = syncedState;
           setState(syncedState);
           setLastSavedAt(latest.db.updatedAt);
+          setHasUnsavedChanges(false);
           setSaveStatus('saved');
           setSaveError(null);
         });
@@ -297,10 +314,13 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
       future: [],
     };
     revisionRef.current = Math.max(1, revisionRef.current);
+    lastCommittedRevisionRef.current = revisionRef.current;
+    hasUnsavedChangesRef.current = false;
     stateRef.current = loadedState;
     setState(loadedState);
     isHydratedRef.current = true;
     setLoadError(null);
+    setHasUnsavedChanges(false);
     setSaveStatus('saved');
     setLastSavedAt(fallback.updatedAt);
     setStatus('ready');
@@ -472,6 +492,7 @@ export function useUndoableDatabase(options: UseUndoableDatabaseOptions = {}) {
     retryLoad: runLoad,
     recoverFromLocalFallback,
     saveStatus,
+    hasUnsavedChanges,
     lastSavedAt,
     saveError,
     retrySave,

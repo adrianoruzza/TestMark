@@ -1,6 +1,6 @@
 {
   "name": "Registro Prove",
-  "description": "Applicazione docente per il monitoraggio delle prove, interrogazioni e consegne degli studenti e la verifica dei requisiti minimi per categoria.",
+  "description": "Applicazione docente per il monitoraggio delle prove, interrogazioni e consegne degli studenti.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

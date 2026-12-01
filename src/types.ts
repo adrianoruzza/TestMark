@@ -38,17 +38,10 @@ export interface Student {
   createdAt: string;
 }
 
-export interface CategoryMinimums {
-  COMPITO_GRAFICO: number;
-  INTERROGAZIONE_ORALE: number;
-  CONSEGNA_PRATICO: number;
-}
-
 export interface SchoolClass {
   id: string;
   name: string;
   schoolYear: string;
-  minimums: CategoryMinimums;
   includeArchivedInCount: boolean;
   activities: Activity[];
   students: Student[];
@@ -76,9 +69,6 @@ export const CATEGORY_META: Record<
     label: string;
     pluralLabel: string;
     shortLabel: string;
-    code: string;
-    singularDeficit: string;
-    pluralDeficit: string;
     headerBg: string;
     headerBorder: string;
     headerText: string;
@@ -90,9 +80,6 @@ export const CATEGORY_META: Record<
     label: 'Compito grafico',
     pluralLabel: 'Compiti grafici',
     shortLabel: 'Grafico',
-    code: 'G',
-    singularDeficit: 'compito grafico',
-    pluralDeficit: 'compiti grafici',
     headerBg: 'bg-sky-50/75',
     headerBorder: 'border-b-sky-400',
     headerText: 'text-sky-900',
@@ -103,9 +90,6 @@ export const CATEGORY_META: Record<
     label: 'Interrogazione orale',
     pluralLabel: 'Interrogazioni orali',
     shortLabel: 'Orale',
-    code: 'O',
-    singularDeficit: 'interrogazione orale',
-    pluralDeficit: 'interrogazioni orali',
     headerBg: 'bg-violet-50/75',
     headerBorder: 'border-b-violet-400',
     headerText: 'text-violet-900',
@@ -116,9 +100,6 @@ export const CATEGORY_META: Record<
     label: 'Consegna pratico',
     pluralLabel: 'Consegne pratiche',
     shortLabel: 'Pratico',
-    code: 'P',
-    singularDeficit: 'consegna pratica',
-    pluralDeficit: 'consegne pratiche',
     headerBg: 'bg-teal-50/75',
     headerBorder: 'border-b-teal-400',
     headerText: 'text-teal-900',
@@ -175,12 +156,6 @@ export const STATUS_META: Record<
     cellText: 'text-slate-400',
     cellBorder: 'border-slate-200/70',
   },
-};
-
-export const DEFAULT_MINIMUMS: CategoryMinimums = {
-  COMPITO_GRAFICO: 3,
-  INTERROGAZIONE_ORALE: 2,
-  CONSEGNA_PRATICO: 2,
 };
 
 export function generateId(prefix = 'id'): string {

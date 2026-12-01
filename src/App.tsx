@@ -37,7 +37,6 @@ import {
   AppView,
   CATEGORY_META,
   CATEGORY_ORDER,
-  CategoryMinimums,
   CompletionStatus,
   STATUS_META,
   SchoolClass,
@@ -46,14 +45,18 @@ import {
 } from './types';
 import {
   buildArchivedEntriesFromClass,
-  evaluateStudent,
   sortClassesAlphabetically,
 } from './utils/calculations';
-import { saveBackupToDisk } from './utils/diskBackup';
+import {
+  FolderLatestBackupResult,
+  pickLatestBackupFromFolder,
+  saveBackupToDisk,
+  selectLatestBackupFromFiles,
+  supportsDirectoryPicker,
+} from './utils/diskBackup';
 import { exportClassToExcel } from './utils/excelExport';
 import {
   PersistedUiState,
-  parseBackupFileWithMeta,
   readUiStateFromLocalStorage,
   saveUiStateToLocalStorage,
 } from './utils/storage';
@@ -88,27 +91,22 @@ export default function App() {
   const [categoryFilter, setCategoryFilter] = useState<ActivityCategory | 'ALL'>(
     initialUiRef.current.categoryFilter
   );
-  const [requirementFilter, setRequirementFilter] = useState<
-    'ALL' | 'OK' | 'CARENZA'
-  >(initialUiRef.current.requirementFilter);
 
   const uiStateRef = useRef<PersistedUiState>({
     view,
     searchQuery,
     categoryFilter,
-    requirementFilter,
   });
   uiStateRef.current = {
     view,
     searchQuery,
     categoryFilter,
-    requirementFilter,
   };
 
   const [toast, setToast] = useState<ToastNotification | null>(null);
   const [isBackingUp, setIsBackingUp] = useState(false);
   const [isLoadingBackup, setIsLoadingBackup] = useState(false);
-  const quickBackupInputRef = useRef<HTMLInputElement>(null);
+  const quickBackupFolderInputRef = useRef<HTMLInputElement>(null);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterMenuRef = useRef<HTMLDivElement>(null);
 
@@ -145,6 +143,7 @@ export default function App() {
     retryLoad,
     recoverFromLocalFallback,
     saveStatus,
+    hasUnsavedChanges,
     lastSavedAt,
     saveError,
     retrySave,
@@ -162,6 +161,16 @@ export default function App() {
     onPersistError: handlePersistError,
   });
 
+  // Enable native folder selection on fallback <input> when supported (Firefox / Safari desktop)
+  useEffect(() => {
+    const input = quickBackupFolderInputRef.current;
+    if (!input) return;
+    if ('webkitdirectory' in input) {
+      input.setAttribute('webkitdirectory', '');
+      input.setAttribute('directory', '');
+    }
+  }, [dbStatus]);
+
   // Persist view & filters in localStorage immediately when changed
   useEffect(() => {
     if (dbStatus !== 'ready') return;
@@ -169,9 +178,8 @@ export default function App() {
       view,
       searchQuery,
       categoryFilter,
-      requirementFilter,
     });
-  }, [dbStatus, view, searchQuery, categoryFilter, requirementFilter]);
+  }, [dbStatus, view, searchQuery, categoryFilter]);
 
   const formattedLastSavedTime = useMemo(() => {
     if (!lastSavedAt) return '';
@@ -281,89 +289,165 @@ export default function App() {
     [db, dbStatus, isBackingUp, showToast]
   );
 
-  const handleOpenBackupFilePicker = useCallback(() => {
-    if (isLoadingBackup || isBackingUp || dbStatus !== 'ready') return;
-    quickBackupInputRef.current?.click();
-  }, [dbStatus, isBackingUp, isLoadingBackup]);
+  const presentFolderBackupResult = useCallback(
+    (result: FolderLatestBackupResult) => {
+      const folderSuffix = result.status !== 'cancelled' &&
+        result.status !== 'fallback_needed' &&
+        result.status !== 'error' &&
+        result.folderName
+        ? ` "${result.folderName}"`
+        : '';
 
-  const handleQuickBackupFileSelected = useCallback(
-    async (file: File) => {
+      switch (result.status) {
+        case 'cancelled':
+          return;
+        case 'empty_folder':
+          showToast(
+            `La cartella${folderSuffix} è vuota. Nessun dato è stato modificato.`,
+            { variant: 'error' }
+          );
+          return;
+        case 'no_valid_backups':
+          showToast(
+            `Nessun backup valido e compatibile di TestMark trovato nella cartella${folderSuffix}. Nessun dato è stato modificato.`,
+            { variant: 'error' }
+          );
+          return;
+        case 'error':
+          showToast(result.message, { variant: 'error' });
+          return;
+        case 'fallback_needed':
+          showToast(
+            'Il browser ha limitato la lettura diretta della cartella: seleziona la cartella dei backup tramite la finestra di selezione file.',
+            {
+              variant: 'info',
+              actionLabel: 'Seleziona cartella',
+              onAction: () => {
+                setToast(null);
+                quickBackupFolderInputRef.current?.click();
+              },
+            }
+          );
+          return;
+        case 'found': {
+          const { parsed, effectiveTimestampMs, folderName } = result;
+          const backupClasses = sortClassesAlphabetically(parsed.db.classes);
+          const totalStudents = backupClasses.reduce(
+            (sum, c) => sum + c.students.length,
+            0
+          );
+          const totalActivities = backupClasses.reduce(
+            (sum, c) => sum + c.activities.length,
+            0
+          );
+          const formattedBackupDate = (() => {
+            try {
+              const dt =
+                effectiveTimestampMs > 0
+                  ? new Date(effectiveTimestampMs)
+                  : new Date(parsed.exportedAt);
+              if (Number.isNaN(dt.getTime())) return '';
+              return dt.toLocaleString('it-IT', {
+                day: '2-digit',
+                month: '2-digit',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+            } catch {
+              return '';
+            }
+          })();
+
+          const applyBackup = () => {
+            commitChange(`Ripristino backup (${parsed.fileName})`, () => ({
+              ...parsed.db,
+              classes: backupClasses,
+              activeClassId:
+                parsed.db.activeClassId &&
+                backupClasses.some((c) => c.id === parsed.db.activeClassId)
+                  ? parsed.db.activeClassId
+                  : backupClasses[0]?.id ?? null,
+              updatedAt: new Date().toISOString(),
+            }));
+            setSearchQuery('');
+            setCategoryFilter('ALL');
+            setFilterMenuOpen(false);
+            setHistoryStudentId(null);
+            setActivityModalOpen(false);
+            setEditingActivity(null);
+            setStudentModalOpen(false);
+            setClassModalOpen(false);
+            setEditingClassTarget(null);
+            setMoveCopyOpen(false);
+            setMoveCopyStudentId(null);
+            setConfirmState(null);
+            showToast(
+              `Backup più recente "${parsed.fileName}" caricato e salvato correttamente.`,
+              { variant: 'success' }
+            );
+          };
+
+          const datePart = formattedBackupDate ? ` del ${formattedBackupDate}` : '';
+          const folderPart = folderName ? ` nella cartella "${folderName}"` : '';
+          setConfirmState({
+            title: 'Caricare il backup più recente trovato?',
+            description: `Trovato automaticamente${folderPart} il backup più recente: "${parsed.fileName}"${datePart} (${backupClasses.length} classi, ${totalStudents} studenti, ${totalActivities} attività). I dati attuali verranno sostituiti (potrai comunque annullare con UNDO).`,
+            confirmLabel: 'Carica backup',
+            variant: 'danger',
+            onConfirm: applyBackup,
+          });
+          return;
+        }
+      }
+    },
+    [commitChange, showToast]
+  );
+
+  const handleLoadLatestBackupFromFolder = useCallback(async () => {
+    if (isLoadingBackup || isBackingUp || dbStatus !== 'ready') return;
+
+    let isCrossOriginFrame = false;
+    try {
+      isCrossOriginFrame = window.self !== window.top;
+    } catch {
+      isCrossOriginFrame = true;
+    }
+
+    // Use native <input webkitdirectory> synchronously when showDirectoryPicker
+    // is unsupported (Safari/Firefox/iPadOS) or blocked inside an iframe.
+    if (!supportsDirectoryPicker() || isCrossOriginFrame) {
+      quickBackupFolderInputRef.current?.click();
+      return;
+    }
+
+    setIsLoadingBackup(true);
+    try {
+      const result = await pickLatestBackupFromFolder();
+      presentFolderBackupResult(result);
+    } finally {
+      setIsLoadingBackup(false);
+    }
+  }, [dbStatus, isBackingUp, isLoadingBackup, presentFolderBackupResult]);
+
+  const handleFallbackFolderFilesSelected = useCallback(
+    async (files: File[]) => {
       if (isLoadingBackup || dbStatus !== 'ready') return;
       setIsLoadingBackup(true);
       try {
-        const parsed = await parseBackupFileWithMeta(file);
-        const backupClasses = sortClassesAlphabetically(parsed.db.classes);
-        const totalStudents = backupClasses.reduce(
-          (sum, c) => sum + c.students.length,
-          0
-        );
-        const totalActivities = backupClasses.reduce(
-          (sum, c) => sum + c.activities.length,
-          0
-        );
-        const formattedBackupDate = (() => {
-          try {
-            return new Date(parsed.exportedAt).toLocaleString('it-IT', {
-              day: '2-digit',
-              month: '2-digit',
-              year: 'numeric',
-              hour: '2-digit',
-              minute: '2-digit',
-            });
-          } catch {
-            return '';
-          }
-        })();
-
-        const applyBackup = () => {
-          commitChange(`Ripristino backup (${parsed.fileName})`, () => ({
-            ...parsed.db,
-            classes: backupClasses,
-            activeClassId:
-              parsed.db.activeClassId &&
-              backupClasses.some((c) => c.id === parsed.db.activeClassId)
-                ? parsed.db.activeClassId
-                : backupClasses[0]?.id ?? null,
-            updatedAt: new Date().toISOString(),
-          }));
-          setSearchQuery('');
-          setCategoryFilter('ALL');
-          setRequirementFilter('ALL');
-          setFilterMenuOpen(false);
-          setHistoryStudentId(null);
-          setActivityModalOpen(false);
-          setEditingActivity(null);
-          setStudentModalOpen(false);
-          setClassModalOpen(false);
-          setEditingClassTarget(null);
-          setMoveCopyOpen(false);
-          setMoveCopyStudentId(null);
-          setConfirmState(null);
-          showToast(`Backup "${parsed.fileName}" importato e salvato correttamente.`, {
-            variant: 'success',
-          });
-        };
-
-        const datePart = formattedBackupDate ? ` del ${formattedBackupDate}` : '';
-        setConfirmState({
-          title: 'Ripristinare il backup selezionato?',
-          description: `I dati attualmente presenti in TestMark verranno sostituiti con "${parsed.fileName}"${datePart} (${backupClasses.length} classi, ${totalStudents} studenti, ${totalActivities} attività). Potrai comunque annullare con UNDO.`,
-          confirmLabel: 'Ripristina backup',
-          variant: 'danger',
-          onConfirm: applyBackup,
-        });
-      } catch (err) {
-        showToast(
-          err instanceof Error
-            ? err.message
-            : 'Il file selezionato non è un backup valido di TestMark. Nessun dato è stato modificato.',
-          { variant: 'error' }
-        );
+        const firstRelPath = (
+          files[0] as (File & { webkitRelativePath?: string }) | undefined
+        )?.webkitRelativePath;
+        const inferredFolderName = firstRelPath
+          ? firstRelPath.split('/')[0] || undefined
+          : undefined;
+        const result = await selectLatestBackupFromFiles(files, inferredFolderName);
+        presentFolderBackupResult(result);
       } finally {
         setIsLoadingBackup(false);
       }
     },
-    [commitChange, dbStatus, isLoadingBackup, showToast]
+    [dbStatus, isLoadingBackup, presentFolderBackupResult]
   );
 
   const anyModalOpen =
@@ -431,34 +515,12 @@ export default function App() {
     return sortedClasses.find((c) => c.id === db.activeClassId) ?? sortedClasses[0];
   }, [sortedClasses, db.activeClassId]);
 
-  const activeFilterCount =
-    (categoryFilter !== 'ALL' ? 1 : 0) + (requirementFilter !== 'ALL' ? 1 : 0);
+  const activeFilterCount = categoryFilter !== 'ALL' ? 1 : 0;
 
   const historyStudent = useMemo<Student | null>(() => {
     if (!activeClass || !historyStudentId) return null;
     return activeClass.students.find((s) => s.id === historyStudentId) ?? null;
   }, [activeClass, historyStudentId]);
-
-  const activeClassStats = useMemo(() => {
-    if (!activeClass) return { total: 0, ok: 0, carenze: 0 };
-    const total = activeClass.students.length;
-    const ok = activeClass.students.filter(
-      (s) => evaluateStudent(s, activeClass).allRequirementsMet
-    ).length;
-    return { total, ok, carenze: total - ok };
-  }, [activeClass]);
-
-  const globalCarenzeCount = useMemo(() => {
-    let count = 0;
-    for (const cls of db.classes) {
-      for (const stu of cls.students) {
-        if (!evaluateStudent(stu, cls).allRequirementsMet) {
-          count += 1;
-        }
-      }
-    }
-    return count;
-  }, [db.classes]);
 
   const commitClassUpdate = useCallback(
     (classId: string, label: string, updater: (cls: SchoolClass) => SchoolClass) => {
@@ -475,7 +537,6 @@ export default function App() {
     setActiveClassId(classId);
     setSearchQuery('');
     setCategoryFilter('ALL');
-    setRequirementFilter('ALL');
   };
 
   const handleOpenClassFromView = (classId: string) => {
@@ -524,7 +585,6 @@ export default function App() {
   const handleSaveClassSettings = (payload: {
     name: string;
     schoolYear: string;
-    minimums: CategoryMinimums;
     includeArchivedInCount: boolean;
   }) => {
     if (classModalMode === 'create') {
@@ -532,7 +592,6 @@ export default function App() {
         id: generateId('cls'),
         name: payload.name,
         schoolYear: payload.schoolYear,
-        minimums: payload.minimums,
         includeArchivedInCount: payload.includeArchivedInCount,
         activities: [],
         students: [],
@@ -557,7 +616,6 @@ export default function App() {
             ...cls,
             name: payload.name,
             schoolYear: payload.schoolYear,
-            minimums: payload.minimums,
             includeArchivedInCount: payload.includeArchivedInCount,
           })
         ),
@@ -1114,11 +1172,6 @@ export default function App() {
               }`}
             >
               Resoconto
-              {globalCarenzeCount > 0 && (
-                <span className="ml-1 font-mono text-[11px] text-amber-700 tabular-nums">
-                  ({globalCarenzeCount})
-                </span>
-              )}
             </button>
             <button
               type="button"
@@ -1214,22 +1267,36 @@ export default function App() {
                 type="button"
                 onClick={() => void handleQuickDiskBackup(false)}
                 disabled={isBackingUp || isLoadingBackup}
-                title="Salva backup"
+                data-save-state={
+                  hasUnsavedChanges || saveStatus !== 'saved' ? 'unsaved' : 'saved'
+                }
+                title={
+                  saveStatus === 'error'
+                    ? 'Salva backup — Errore nel salvataggio locale'
+                    : hasUnsavedChanges || saveStatus === 'saving'
+                      ? 'Salva backup — Modifiche locali in salvataggio'
+                      : 'Salva backup'
+                }
                 aria-label="Salva backup"
-                className="inline-flex h-8 min-w-[34px] items-center justify-center gap-1 rounded px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent whitespace-nowrap"
+                className={`inline-flex h-8 min-w-[34px] items-center justify-center gap-1 rounded px-2 text-xs font-medium transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent whitespace-nowrap ${
+                  hasUnsavedChanges || saveStatus !== 'saved'
+                    ? 'text-slate-900 hover:text-slate-950'
+                    : 'text-slate-400 hover:text-slate-600'
+                }`}
               >
                 <Save className="h-4 w-4" />
               </button>
               <div className="h-4 w-px bg-slate-200" aria-hidden="true" />
               <input
-                ref={quickBackupInputRef}
+                ref={quickBackupFolderInputRef}
                 type="file"
+                multiple
                 accept=".json,application/json"
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
+                  const files = e.target.files ? Array.from(e.target.files) : [];
                   e.target.value = '';
-                  if (file) {
-                    void handleQuickBackupFileSelected(file);
+                  if (files.length > 0) {
+                    void handleFallbackFolderFilesSelected(files);
                   }
                 }}
                 aria-hidden="true"
@@ -1238,10 +1305,10 @@ export default function App() {
               />
               <button
                 type="button"
-                onClick={handleOpenBackupFilePicker}
+                onClick={() => void handleLoadLatestBackupFromFolder()}
                 disabled={isLoadingBackup || isBackingUp}
-                title="Carica backup"
-                aria-label="Carica backup"
+                title="Carica ultimo backup da cartella"
+                aria-label="Carica ultimo backup da cartella"
                 className="inline-flex h-8 min-w-[34px] items-center justify-center gap-1 rounded px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent whitespace-nowrap"
               >
                 {isLoadingBackup ? (
@@ -1328,7 +1395,7 @@ export default function App() {
                       onClick={() => setFilterMenuOpen((prev) => !prev)}
                       aria-expanded={filterMenuOpen}
                       aria-haspopup="menu"
-                      title="Filtra per categoria prove e stato requisiti"
+                      title="Filtra per categoria prove"
                       className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                         activeFilterCount > 0 || filterMenuOpen
                           ? 'border-blue-600 bg-blue-50/70 text-blue-800 hover:bg-blue-50'
@@ -1348,7 +1415,7 @@ export default function App() {
                       <div
                         role="menu"
                         aria-label="Menu filtri registro"
-                        className="absolute left-0 top-10 z-50 w-60 rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
+                        className="absolute left-0 top-10 z-50 w-56 rounded-lg border border-slate-200 bg-white p-2 shadow-xl"
                       >
                         <div className="mb-1.5 flex items-center justify-between border-b border-slate-100 pb-1.5 px-1">
                           <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -1359,7 +1426,6 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 setCategoryFilter('ALL');
-                                setRequirementFilter('ALL');
                               }}
                               className="text-[11px] font-semibold text-blue-700 hover:underline"
                             >
@@ -1368,105 +1434,56 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="space-y-2.5">
-                          {/* Group 1: Activity Category */}
-                          <div>
-                            <div className="px-1.5 pb-1 text-[10.5px] font-semibold text-slate-500">
-                              Categoria prove
-                            </div>
-                            <div className="space-y-0.5">
-                              <button
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={categoryFilter === 'ALL'}
-                                onClick={() => setCategoryFilter('ALL')}
-                                className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                                  categoryFilter === 'ALL'
-                                    ? 'bg-blue-50 font-semibold text-blue-800'
-                                    : 'text-slate-700 hover:bg-slate-50'
-                                }`}
-                              >
-                                <span>
-                                  Tutte ({activeClass.activities.length})
-                                </span>
-                                {categoryFilter === 'ALL' && (
-                                  <Check className="h-3.5 w-3.5 text-blue-700" />
-                                )}
-                              </button>
-                              {CATEGORY_ORDER.map((cat) => {
-                                const count = activeClass.activities.filter(
-                                  (a) => a.category === cat
-                                ).length;
-                                const selected = categoryFilter === cat;
-                                return (
-                                  <button
-                                    key={cat}
-                                    type="button"
-                                    role="menuitemradio"
-                                    aria-checked={selected}
-                                    onClick={() => setCategoryFilter(cat)}
-                                    className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                                      selected
-                                        ? 'bg-blue-50 font-semibold text-blue-800'
-                                        : 'text-slate-700 hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    <span>
-                                      {CATEGORY_META[cat].shortLabel} ({count})
-                                    </span>
-                                    {selected && (
-                                      <Check className="h-3.5 w-3.5 text-blue-700" />
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
+                        <div>
+                          <div className="px-1.5 pb-1 text-[10.5px] font-semibold text-slate-500">
+                            Categoria prove
                           </div>
-
-                          {/* Group 2: Requirement Status */}
-                          <div className="border-t border-slate-100 pt-2">
-                            <div className="px-1.5 pb-1 text-[10.5px] font-semibold text-slate-500">
-                              Stato requisiti
-                            </div>
-                            <div className="space-y-0.5">
-                              {(
-                                [
-                                  {
-                                    value: 'ALL',
-                                    label: `Tutti (${activeClassStats.total})`,
-                                  },
-                                  {
-                                    value: 'CARENZA',
-                                    label: `Carenze (${activeClassStats.carenze})`,
-                                  },
-                                  {
-                                    value: 'OK',
-                                    label: `In regola (${activeClassStats.ok})`,
-                                  },
-                                ] as const
-                              ).map((opt) => {
-                                const selected = requirementFilter === opt.value;
-                                return (
-                                  <button
-                                    key={opt.value}
-                                    type="button"
-                                    role="menuitemradio"
-                                    aria-checked={selected}
-                                    onClick={() => setRequirementFilter(opt.value)}
-                                    className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                                      selected
-                                        ? 'bg-blue-50 font-semibold text-blue-800'
-                                        : 'text-slate-700 hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    <span>{opt.label}</span>
-                                    {selected && (
-                                      <Check className="h-3.5 w-3.5 text-blue-700" />
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
+                          <div className="space-y-0.5">
+                            <button
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={categoryFilter === 'ALL'}
+                              onClick={() => setCategoryFilter('ALL')}
+                              className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                                categoryFilter === 'ALL'
+                                  ? 'bg-blue-50 font-semibold text-blue-800'
+                                  : 'text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <span>
+                                Tutte ({activeClass.activities.length})
+                              </span>
+                              {categoryFilter === 'ALL' && (
+                                <Check className="h-3.5 w-3.5 text-blue-700" />
+                              )}
+                            </button>
+                            {CATEGORY_ORDER.map((cat) => {
+                              const count = activeClass.activities.filter(
+                                (a) => a.category === cat
+                              ).length;
+                              const selected = categoryFilter === cat;
+                              return (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={selected}
+                                  onClick={() => setCategoryFilter(cat)}
+                                  className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                                    selected
+                                      ? 'bg-blue-50 font-semibold text-blue-800'
+                                      : 'text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <span>
+                                    {CATEGORY_META[cat].shortLabel} ({count})
+                                  </span>
+                                  {selected && (
+                                    <Check className="h-3.5 w-3.5 text-blue-700" />
+                                  )}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                       </div>
@@ -1511,15 +1528,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openEditClassModal(activeClass)}
-                    title={`Minimi classe ${activeClass.name}: Grafici ${activeClass.minimums.COMPITO_GRAFICO}, Orali ${activeClass.minimums.INTERROGAZIONE_ORALE}, Pratici ${activeClass.minimums.CONSEGNA_PRATICO}`}
-                    aria-label="Impostazioni classe e minimi"
-                    className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                    title={`Impostazioni classe ${activeClass.name}`}
+                    aria-label={`Impostazioni classe ${activeClass.name}`}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 lg:w-auto lg:gap-1.5 lg:px-2.5"
                   >
                     <Settings2 className="h-4 w-4" />
-                    <span className="font-mono text-[11px] tabular-nums">
-                      {activeClass.minimums.COMPITO_GRAFICO}/
-                      {activeClass.minimums.INTERROGAZIONE_ORALE}/
-                      {activeClass.minimums.CONSEGNA_PRATICO}
+                    <span className="hidden text-xs font-medium lg:inline">
+                      Impostazioni
                     </span>
                   </button>
 
@@ -1546,7 +1561,6 @@ export default function App() {
                 schoolClass={activeClass}
                 searchQuery={searchQuery}
                 categoryFilter={categoryFilter}
-                requirementFilter={requirementFilter}
                 disableZoomShortcuts={anyModalOpen}
                 onUpdateStatus={handleUpdateStatus}
                 onBulkSetActivityStatus={handleBulkSetActivityStatus}

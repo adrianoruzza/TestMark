@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRightLeft,
-  CheckCircle2,
-  AlertCircle,
   History,
   Pencil,
   Trash2,
@@ -105,16 +103,10 @@ export const StudentHistoryModal: React.FC<StudentHistoryModalProps> = ({
               <span aria-hidden="true">·</span>
               <span>Anno {schoolClass.schoolYear}</span>
               <span aria-hidden="true">·</span>
-              <span
-                className={
-                  evaluation.allRequirementsMet
-                    ? 'font-semibold text-emerald-700'
-                    : 'font-semibold text-amber-700'
-                }
-              >
-                {evaluation.allRequirementsMet
-                  ? 'Tutti i requisiti soddisfatti'
-                  : `Carenza: ${evaluation.deficitSummary}`}
+              <span className="font-mono font-medium text-slate-700 tabular-nums">
+                {evaluation.totalCompleted} svolte
+                {evaluation.totalAbsent > 0 ? ` · ${evaluation.totalAbsent} assenze` : ''}
+                {evaluation.totalNotDone > 0 ? ` · ${evaluation.totalNotDone} non svolte` : ''}
               </span>
             </div>
           </div>
@@ -222,10 +214,10 @@ export const StudentHistoryModal: React.FC<StudentHistoryModalProps> = ({
             </div>
           )}
 
-          {/* Category requirement summary */}
+          {/* Category completed summary */}
           <div>
             <h3 className="mb-2.5 text-xs font-semibold tracking-wide text-slate-500">
-              Stato rispetto ai minimi richiesti
+              Prove svolte per categoria
             </h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               {CATEGORY_ORDER.map((cat) => {
@@ -234,34 +226,33 @@ export const StudentHistoryModal: React.FC<StudentHistoryModalProps> = ({
                 return (
                   <div
                     key={cat}
-                    className={`rounded-lg border p-3.5 ${
-                      ev.met
-                        ? 'border-emerald-200 bg-emerald-50/50'
-                        : 'border-amber-200 bg-amber-50/50'
-                    }`}
+                    className="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`h-2.5 w-2.5 shrink-0 rounded-sm ${meta.accentBar}`}
+                      />
                       <span className="text-xs font-medium text-slate-700">
                         {meta.pluralLabel}
                       </span>
-                      {ev.met ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                      ) : (
-                        <AlertCircle className="h-4 w-4 text-amber-600" />
-                      )}
                     </div>
                     <div className="mt-1.5 flex items-baseline gap-2">
                       <span className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
-                        {ev.completedTotal}/{ev.minimum}
+                        {ev.completedTotal}
                       </span>
-                      <span
-                        className={`text-xs font-medium ${
-                          ev.met ? 'text-emerald-700' : 'text-amber-800'
-                        }`}
-                      >
-                        {ev.met ? 'OK' : `Mancano ${ev.missing}`}
+                      <span className="text-xs text-slate-500">
+                        {ev.completedTotal === 1 ? 'svolta' : 'svolte'}
                       </span>
                     </div>
+                    {(ev.absentCount > 0 || ev.notDoneCount > 0) && (
+                      <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                        {ev.absentCount > 0 && <span>Assenti: {ev.absentCount}</span>}
+                        {ev.absentCount > 0 && ev.notDoneCount > 0 && <span> · </span>}
+                        {ev.notDoneCount > 0 && (
+                          <span>Non svolti: {ev.notDoneCount}</span>
+                        )}
+                      </div>
+                    )}
                     {ev.completedArchived > 0 && schoolClass.includeArchivedInCount && (
                       <div className="mt-1 text-[11px] text-slate-500">
                         Include {ev.completedArchived} da storico
